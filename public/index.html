@@ -74,6 +74,19 @@
     .modal-actions { display:flex; flex-wrap:wrap; gap:9px; margin-top:22px; }
     .rules { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); color:#88938a; font-size:10px; line-height:1.8; }
     .rules b { color:#cbd5c9; font-weight:500; }
+    .room-tools { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
+    .room-join { display:flex; gap:8px; margin-top:9px; }
+    .room-join input { min-width:0; flex:1; padding:11px 12px; color:var(--text); background:rgba(0,0,0,.4); border:1px solid rgba(210,220,210,.26); outline:none; font:600 12px 'IBM Plex Mono',monospace; letter-spacing:.18em; text-transform:uppercase; }
+    .room-join input:focus { border-color:#b7d7bb; }
+    .room-status { margin-top:12px; color:#b6c1b6; font-size:10px; line-height:1.6; min-height:16px; }
+    .room-lobby { display:none; margin-top:14px; padding:14px; border:1px solid rgba(183,215,187,.25); background:rgba(0,0,0,.24); }
+    .room-lobby.visible { display:block; }
+    .room-code { margin:6px 0 12px; color:#d5b77e; font:600 28px 'Oswald',sans-serif; letter-spacing:.22em; }
+    .room-members { display:flex; flex-direction:column; gap:5px; color:#aab3a9; font-size:10px; }
+    .room-lobby-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    .net-badge { position:fixed; z-index:6; top:55px; left:50%; transform:translateX(-50%); display:none; padding:5px 9px; border:1px solid rgba(180,210,185,.24); background:rgba(3,8,7,.84); color:#a9c5ad; font-size:9px; letter-spacing:.12em; pointer-events:none; }
+    .net-badge.visible { display:block; }
+    @media (max-width:560px) { .room-tools { grid-template-columns:1fr; } .modal-card { padding:21px; } .room-code { font-size:24px; } }
     .flash { position:fixed; z-index:10; inset:0; pointer-events:none; opacity:0; background:#dbe9d8; mix-blend-mode:screen; }
     .flash.active { animation:flash .48s ease-out; }
     @keyframes flash { 0%{opacity:.42} 100%{opacity:0} }
@@ -100,7 +113,8 @@
   <canvas id="scene" aria-label="3D game scene"></canvas>
   <div class="vignette"></div>
   <div class="grain"></div>
-  <div class="screen-note">NO SIGNAL · PRIVATE ROOM 09 · DO NOT TRUST THE DEALER</div>
+  <div class="screen-note">NO SIGNAL · PRIVATE ROOM · DO NOT TRUST THE DEALER</div>
+  <div class="net-badge" id="netBadge">ONLINE · ROOM</div>
 
   <header class="topbar">
     <div class="brand"><strong>LAST CHARGE</strong><span>AN UNFRIENDLY GAME OF CHANCE</span></div>
@@ -113,14 +127,14 @@
       <div class="health-bars" id="playerHpBars"></div>
     </div>
     <div class="health-card dealer">
-      <div class="health-head"><span>ДИЛЕР</span><strong id="dealerHpText">02 / 02</strong></div>
+      <div class="health-head"><span id="opponentLabel">ДИЛЕР</span><strong id="dealerHpText">02 / 02</strong></div>
       <div class="health-bars" id="dealerHpBars"></div>
     </div>
   </section>
 
   <div class="center-status" aria-live="polite">
     <div id="phase">ПРОВЕРКА СИСТЕМЫ</div>
-    <div id="subphase">Подключение к комнате...</div>
+    <div id="subphase">Начни одиночную игру или создай онлайн-комнату.</div>
   </div>
 
   <div class="charge-row" id="chargeRow" aria-label="Показ зарядов"></div>
@@ -140,9 +154,20 @@
     <div class="modal-card">
       <div class="eyebrow">СЕАНС 09 · ПРОТОКОЛ НЕИЗВЕСТЕН</div>
       <h1>LAST<br>CHARGE</h1>
-      <p>Ты за столом. Напротив — Дилер. В ячейке смешаны безопасные и нестабильные импульсы. Здесь побеждает не тот, кто быстрее, а тот, кто лучше читает вероятности.</p>
-      <div class="modal-actions"><button class="primary" id="startBtn" type="button">Начать сеанс</button><button id="howBtn" type="button">Правила</button></div>
-      <div class="rules" id="rulesText"><b>Цель:</b> пройти три стадии и обнулить энергию Дилера. Сначала увидишь расклад зарядов, затем он перемешается. Кликни по излучателю, чтобы выбрать цель, или используй предметы на столе. <br><b>Голубой заряд:</b> безопасный. <b>Красный:</b> нестабильный. Разряд в себя безопасным зарядом сохраняет ход.</div>
+      <p>Ты за столом. Напротив — Дилер или второй оператор. В ячейке смешаны безопасные и нестабильные импульсы. Играй против ИИ или создай приватную онлайн-комнату для матча один на один.</p>
+      <div class="modal-actions"><button class="primary" id="startBtn" type="button">Одиночная игра с ИИ</button><button id="howBtn" type="button">Правила</button></div>
+      <div class="room-tools">
+        <button id="createRoomBtn" type="button">Создать онлайн-комнату</button>
+        <div class="room-join"><input id="roomCodeInput" maxlength="6" autocomplete="off" spellcheck="false" placeholder="КОД КОМНАТЫ" aria-label="Код комнаты"><button id="joinRoomBtn" type="button">Войти</button></div>
+      </div>
+      <div class="room-status" id="roomStatus" role="status" aria-live="polite">Онлайн: создай комнату и отправь код другу или введи его код.</div>
+      <div class="room-lobby" id="roomLobby">
+        <div class="eyebrow">ПРИВАТНАЯ КОМНАТА</div>
+        <div class="room-code" id="roomCodeText">------</div>
+        <div class="room-members" id="roomMembers"><span>Оператор 1 · подключён</span><span>Оператор 2 · ожидается</span></div>
+        <div class="room-lobby-actions"><button class="primary" id="hostStartBtn" type="button" disabled>Начать матч</button><button id="leaveRoomBtn" type="button">Покинуть комнату</button></div>
+      </div>
+      <div class="rules" id="rulesText"><b>Цель:</b> пройти три стадии и обнулить энергию соперника или Дилера. Сначала увидишь расклад зарядов, затем он перемешается. Кликни по излучателю, чтобы выбрать цель, или используй предметы на столе. <br><b>Голубой заряд:</b> безопасный. <b>Красный:</b> нестабильный. Разряд в себя безопасным зарядом сохраняет ход.</div>
     </div>
   </div>
 
@@ -155,6 +180,7 @@
     </div>
   </div>
 
+  <script src="/socket.io/socket.io.js"></script>
   <script type="module" src="/game.js"></script>
 </body>
 </html>

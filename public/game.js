@@ -16,6 +16,22 @@ const itemHint = document.querySelector('#itemHint');
 const startModal = document.querySelector('#startModal');
 const endModal = document.querySelector('#endModal');
 const flashEl = document.querySelector('#flash');
+const roomStatusEl = document.querySelector('#roomStatus');
+const roomLobbyEl = document.querySelector('#roomLobby');
+const roomCodeTextEl = document.querySelector('#roomCodeText');
+const roomMembersEl = document.querySelector('#roomMembers');
+const hostStartBtn = document.querySelector('#hostStartBtn');
+const netBadge = document.querySelector('#netBadge');
+const opponentLabel = document.querySelector('#opponentLabel');
+
+const socket = typeof window.io === 'function' ? window.io({
+  autoConnect: true,
+  reconnection: true,
+  reconnectionAttempts: 8,
+  reconnectionDelay: 700,
+  reconnectionDelayMax: 3500,
+  timeout: 10000
+}) : null;
 
 const ROUND_HP = [2, 4, 5];
 const TOOL_INFO = {
@@ -62,6 +78,22 @@ let emitterTargetX = 0;
 let emitterShake = 0;
 let dealerMood = 0;
 let activeToastUntil = 0;
+let chargeMeshes = [];
+let ejectedCores = [];
+let onlineMode = false;
+let onlineSeat = -1;
+let onlineRoomCode = '';
+let onlineIsHost = false;
+let onlinePhase = '';
+let lastOnlineEventId = 0;
+let roomSession = null;
+let roomSocketReady = false;
+
+try {
+  roomSession = JSON.parse(sessionStorage.getItem('lastChargeRoom') || 'null');
+} catch (_) {
+  roomSession = null;
+}
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -122,7 +154,7 @@ function makeButton(label, id, callback, className = '') {
 
 function showTargetButtons() {
   controls.innerHTML = '';
-  const dealerButton = makeButton('Разрядить в Дилера', 'targetDealer', () => playerFire('dealer'), 'danger');
+  const dealerButton = makeButton(onlineMode ? 'Разрядить в соперника' : 'Разрядить в Дилера', 'targetDealer', () => playerFire('dealer'), 'danger');
   const selfButton = makeButton('Разрядить на себя', 'targetSelf', () => playerFire('self'), 'primary');
   const cancelButton = makeButton('Отмена', 'targetCancel', () => {
     clearActionButtons();
@@ -142,6 +174,11 @@ function setControlsForTurn() {
 
 function inspectTable() {
   if (gameOver) return;
+  if (onlineMode) {
+    addLog(`В очереди осталось ${charges.length - chargeIndex} заряд(ов). Состав скрыт до сканирования.`);
+    setPhase('СОСТОЯНИЕ ЯЧЕЙКИ', `Осталось ${charges.length - chargeIndex} заряд(ов).`);
+    return;
+  }
   const count = charges.length - chargeIndex;
   const hot = charges.slice(chargeIndex).filter(Boolean).length;
   const cold = count - hot;
@@ -767,6 +804,24 @@ function consumeCharge() {
 
 async function playerFire(target) {
   if (busy || gameOver || turn !== 'player' || !started) return;
+  if (onlineMode) {
+    busy = true;
+    clearActionButtons();
+    await animateEmitter(target === 'dealer' ? 'dealer' : 'self');
+    const result = await requestSocket('game:action', {
+      type: 'fire',
+      target: target === 'dealer' ? 'opponent' : 'self'
+    });
+    await emitterRecenter();
+    if (!result.ok) {
+      busy = false;
+      addLog(result.error || 'Не удалось отправить ход.');
+      setPhase('ОШИБКА ХОДА', result.error || 'Попробуй ещё раз.');
+      if (turn === 'player') setControlsForTurn();
+    }
+    return;
+  }
+
   busy = true;
   clearActionButtons();
   const isHot = getCurrentCharge();
@@ -961,6 +1016,19 @@ async function dealerUseToolIfUseful() {
 
 function usePlayerTool(type) {
   if (busy || turn !== 'player' || gameOver) return;
+  if (onlineMode) {
+    busy = true;
+    clearActionButtons();
+    requestSocket('game:action', { type: 'tool', tool: type }).then(result => {
+      if (!result.ok) {
+        busy = false;
+        addLog(result.error || 'Не удалось использовать предмет.');
+        if (turn === 'player') setControlsForTurn();
+      }
+    });
+    return;
+  }
+
   const index = playerTools.indexOf(type);
   if (index < 0) return;
   playerTools.splice(index, 1);
@@ -1245,26 +1313,326 @@ function playEjectSound() {
   osc.connect(gain); gain.connect(masterGain); osc.start(now); osc.stop(now + .16);
 }
 
-// UI wiring
+// Socket.IO room flow. All match decisions are validated and stored server-side.
+function setRoomStatus(message, isError = false) {
+  if (!roomStatusEl) return;
+  roomStatusEl.textContent = message;
+  roomStatusEl.style.color = isError ? '#f08b7f' : '#b6c1b6';
+}
+
+function saveRoomSession(value) {
+  roomSession = value;
+  try {
+    if (value) sessionStorage.setItem('lastChargeRoom', JSON.stringify(value));
+    else sessionStorage.removeItem('lastChargeRoom');
+  } catch (_) { /* Session storage may be disabled; the current connection still works. */ }
+}
+
+function waitForSocket() {
+  if (!socket) return Promise.resolve(false);
+  if (socket.connected) return Promise.resolve(true);
+  socket.connect();
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.off('connect', onConnect);
+      socket.off('connect_error', onError);
+      resolve(value);
+    };
+    const onConnect = () => finish(true);
+    const onError = () => finish(false);
+    const timer = setTimeout(() => finish(false), 11000);
+    socket.once('connect', onConnect);
+    socket.once('connect_error', onError);
+  });
+}
+
+async function requestSocket(eventName, payload = {}) {
+  const connected = await waitForSocket();
+  if (!connected) return { ok: false, error: 'Нет связи с сервером. Проверь интернет и доступность Railway.' };
+  return new Promise(resolve => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, error: 'Сервер не ответил за 10 секунд. Проверь, что Railway запустил приложение.' });
+    }, 10500);
+    socket.timeout(9000).emit(eventName, payload, (error, response) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(error ? { ok: false, error: 'Истекло время ожидания ответа сервера.' } : (response || { ok: false, error: 'Пустой ответ сервера.' }));
+    });
+  });
+}
+
+function showRoomLobby() {
+  roomLobbyEl?.classList.add('visible');
+}
+
+function clearOnlineRoomUi() {
+  onlineRoomCode = '';
+  onlineSeat = -1;
+  onlineIsHost = false;
+  roomSocketReady = false;
+  onlineMode = false;
+  onlinePhase = '';
+  lastOnlineEventId = 0;
+  saveRoomSession(null);
+  roomLobbyEl?.classList.remove('visible');
+  if (roomCodeTextEl) roomCodeTextEl.textContent = '------';
+  if (hostStartBtn) {
+    hostStartBtn.disabled = true;
+    hostStartBtn.style.display = '';
+  }
+  netBadge?.classList.remove('visible');
+  opponentLabel.textContent = 'ДИЛЕР';
+}
+
+async function createOnlineRoom() {
+  setRoomStatus('Подключаемся к серверу...');
+  const result = await requestSocket('room:create', { name: 'Оператор' });
+  if (!result.ok) {
+    setRoomStatus(result.error || 'Не удалось создать комнату.', true);
+    return;
+  }
+  onlineRoomCode = result.code;
+  onlineSeat = result.seat;
+  onlineIsHost = true;
+  saveRoomSession({ code: result.code, token: result.token });
+  roomSocketReady = true;
+  showRoomLobby();
+  setRoomStatus('Комната создана. Отправь код другу и дождись его подключения.');
+}
+
+async function joinOnlineRoom() {
+  const input = document.querySelector('#roomCodeInput');
+  const code = (input?.value || '').trim().toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(code)) {
+    setRoomStatus('Введи шестизначный код комнаты.', true);
+    input?.focus();
+    return;
+  }
+  setRoomStatus('Ищем комнату...');
+  const result = await requestSocket('room:join', { code, name: 'Оператор' });
+  if (!result.ok) {
+    setRoomStatus(result.error || 'Не удалось войти в комнату.', true);
+    return;
+  }
+  onlineRoomCode = result.code;
+  onlineSeat = result.seat;
+  onlineIsHost = false;
+  saveRoomSession({ code: result.code, token: result.token });
+  roomSocketReady = true;
+  showRoomLobby();
+  setRoomStatus('Подключение успешно. Ожидаем, пока создатель начнёт матч.');
+}
+
+async function leaveOnlineRoom() {
+  if (socket?.connected && onlineRoomCode) await requestSocket('room:leave', {});
+  clearOnlineRoomUi();
+  setRoomStatus('Ты вышел из комнаты. Можно создать новую или войти по коду.');
+}
+
+function renderRoomUpdate(data) {
+  if (!data) return;
+  onlineRoomCode = data.code;
+  onlineIsHost = Boolean(data.isHost);
+  roomCodeTextEl.textContent = data.code;
+  if (netBadge) { netBadge.textContent = `ONLINE · ${data.code}`; netBadge.classList.add('visible'); }
+  roomMembersEl.innerHTML = '';
+  data.players.forEach((player, index) => {
+    const row = document.createElement('span');
+    const name = player ? player.name : (index === 0 ? 'Создатель' : 'Второй игрок');
+    const state = player ? (player.connected ? 'подключён' : 'переподключается...') : 'ожидается';
+    row.textContent = `${index + 1}. ${name} · ${state}`;
+    roomMembersEl.append(row);
+  });
+  hostStartBtn.style.display = data.isHost ? '' : 'none';
+  hostStartBtn.disabled = !data.canStart;
+  if (data.isHost) {
+    setRoomStatus(data.canStart ? 'Оба игрока на месте. Можно начинать.' : 'Комната готова. Отправь код второму игроку.');
+  } else {
+    setRoomStatus(data.players[0]?.connected ? 'Ты в комнате. Ожидаем старта от создателя.' : 'Создатель комнаты переподключается...');
+  }
+}
+
+function finishOnlineGame(data) {
+  gameOver = true;
+  busy = false;
+  clearActionButtons();
+  hideChargeRow();
+  const won = data.winner === onlineSeat;
+  endModal.classList.remove('hidden');
+  document.querySelector('#endEyebrow').textContent = 'ОНЛАЙН-МАТЧ ЗАВЕРШЁН';
+  document.querySelector('#endTitle').textContent = won ? 'ТЫ ВЫИГРАЛ' : 'ТЫ ПРОИГРАЛ';
+  document.querySelector('#endText').textContent = data.notice || (won
+    ? 'Соперник исчерпал энергию. Победа за тобой.'
+    : 'Матч завершён. Можно сыграть ещё раз в новой комнате.');
+  setPhase(won ? 'ПОБЕДА' : 'МАТЧ ЗАВЕРШЁН', 'Создай новую комнату или вернись к одиночной игре.');
+}
+
+function applyOnlineGameState(data) {
+  if (!data) return;
+  onlineMode = true;
+  onlinePhase = data.phase;
+  onlineSeat = data.playerIndex;
+  started = data.phase !== 'waiting';
+  gameOver = data.phase === 'over';
+  busy = data.phase !== 'playing' || data.turn !== onlineSeat || !data.opponent.connected;
+  round = data.round;
+  playerHp = data.self.hp;
+  dealerHp = data.opponent.hp;
+  playerMaxHp = data.self.maxHp;
+  dealerMaxHp = data.opponent.maxHp;
+  playerTools = data.self.tools.slice();
+  dealerTools = [];
+  playerBoost = data.self.boost;
+  turn = data.turn === onlineSeat ? 'player' : 'dealer';
+  currentKnown = data.knownCurrent;
+  opponentLabel.textContent = (data.opponent.name || 'СОПЕРНИК').toUpperCase();
+  updateHud();
+  startModal.classList.add('hidden');
+  netBadge.textContent = `ONLINE · ${onlineRoomCode || 'ROOM'}`;
+  netBadge.classList.add('visible');
+
+  if (data.eventId > lastOnlineEventId) {
+    lastOnlineEventId = data.eventId;
+    if (data.notice) addLog(data.notice);
+    if (data.lastPulse === 'hot') { playPulse(true); showFlash(); }
+    else if (data.lastPulse === 'cold') playPulse(false);
+  }
+
+  if (data.phase === 'reveal') {
+    charges = data.visibleCharges.slice();
+    chargeIndex = 0;
+    buildChargeRow();
+    showToolsOnTable();
+    clearActionButtons();
+    setPhase('ЗАПОМНИ РАСКЛАД', `${charges.length} заряд(ов) · через 3 секунды они перемешаются.`);
+    return;
+  }
+
+  if (chargeRow.classList.contains('visible')) hideChargeRow();
+  if (data.phase === 'playing') {
+    charges = Array(data.remaining).fill(null);
+    chargeIndex = 0;
+    showToolsOnTable();
+    if (!data.opponent.connected) {
+      clearActionButtons();
+      setPhase('СОПЕРНИК ОТКЛЮЧЁН', 'Ожидаем переподключение до 60 секунд.');
+      return;
+    }
+    if (turn === 'player') {
+      setControlsForTurn();
+      if (currentKnown !== null) setPhase(currentKnown ? 'КРАСНЫЙ ЗАРЯД' : 'ГОЛУБОЙ ЗАРЯД', 'Сканер раскрыл текущий заряд.');
+    } else {
+      clearActionButtons();
+      setPhase('ХОД СОПЕРНИКА', `${data.opponent.name} принимает решение...`);
+    }
+    return;
+  }
+
+  if (data.phase === 'over') finishOnlineGame(data);
+}
+
 const startBtn = document.querySelector('#startBtn');
-startBtn.addEventListener('click', () => {
+startBtn.addEventListener('click', async () => {
   ensureAudio();
+  if (onlineRoomCode) await leaveOnlineRoom();
+  onlineMode = false;
+  opponentLabel.textContent = 'ДИЛЕР';
   startGame();
 });
+document.querySelector('#createRoomBtn').addEventListener('click', createOnlineRoom);
+document.querySelector('#joinRoomBtn').addEventListener('click', joinOnlineRoom);
+document.querySelector('#roomCodeInput').addEventListener('input', event => {
+  event.target.value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+});
+document.querySelector('#roomCodeInput').addEventListener('keydown', event => {
+  if (event.key === 'Enter') joinOnlineRoom();
+});
+hostStartBtn.addEventListener('click', async () => {
+  hostStartBtn.disabled = true;
+  setRoomStatus('Запускаем матч...');
+  const result = await requestSocket('match:start', {});
+  if (!result.ok) {
+    setRoomStatus(result.error || 'Не удалось начать матч.', true);
+    hostStartBtn.disabled = false;
+  }
+});
+document.querySelector('#leaveRoomBtn').addEventListener('click', leaveOnlineRoom);
 document.querySelector('#howBtn').addEventListener('click', () => {
   const rules = document.querySelector('#rulesText');
   rules.style.display = rules.style.display === 'none' ? 'block' : 'none';
 });
-document.querySelector('#restartBtn').addEventListener('click', () => {
+document.querySelector('#restartBtn').addEventListener('click', async () => {
   endModal.classList.add('hidden');
   started = false;
   gameOver = false;
   busy = false;
   clearActionButtons();
+  await leaveOnlineRoom();
   startModal.classList.remove('hidden');
 });
+
+if (socket) {
+  socket.on('connect', async () => {
+    if (netBadge) { netBadge.textContent = onlineRoomCode ? `ONLINE · ${onlineRoomCode}` : 'SERVER ONLINE'; netBadge.classList.add('visible'); }
+    if (roomSession?.code && roomSession?.token && !roomSocketReady) {
+      setRoomStatus('Восстанавливаем подключение к комнате...');
+      const result = await requestSocket('room:resume', roomSession);
+      if (!result.ok) {
+        saveRoomSession(null);
+        setRoomStatus(result.error || 'Не удалось восстановить комнату.', true);
+      } else {
+        onlineRoomCode = result.code;
+        onlineSeat = result.seat;
+        onlineIsHost = result.seat === 0;
+        roomSocketReady = true;
+        showRoomLobby();
+        setRoomStatus('Соединение с комнатой восстановлено.');
+      }
+    }
+  });
+  socket.on('disconnect', () => {
+    roomSocketReady = false;
+    netBadge?.classList.remove('visible');
+    if (onlineRoomCode) {
+      busy = true;
+      clearActionButtons();
+      setPhase('СВЯЗЬ ПОТЕРЯНА', 'Пробуем переподключиться к серверу...');
+      setRoomStatus('Связь с сервером потеряна. Идёт автоматическое переподключение.', true);
+    }
+  });
+  socket.on('connect_error', () => {
+    setRoomStatus('Сервер недоступен. Проверь URL Railway и статус деплоя.', true);
+  });
+  socket.on('room:update', renderRoomUpdate);
+  socket.on('game:update', applyOnlineGameState);
+  socket.on('room:closed', data => {
+    endModal.classList.add('hidden');
+    clearOnlineRoomUi();
+    setRoomStatus(data?.message || 'Комната закрыта.', true);
+    startModal.classList.remove('hidden');
+  });
+  socket.on('room:replaced', data => {
+    endModal.classList.add('hidden');
+    clearOnlineRoomUi();
+    setRoomStatus(data?.message || 'Сессия открыта в другой вкладке.', true);
+    startModal.classList.remove('hidden');
+  });
+  socket.on('action:error', data => {
+    busy = false;
+    addLog(data?.message || 'Сервер отклонил действие.');
+    if (onlineMode && turn === 'player' && !gameOver) setControlsForTurn();
+  });
+}
 
 initThree();
 clearActionButtons();
 updateHud();
-setPhase('СТОЛ ГОТОВ', 'Нажми «Начать сеанс», когда будешь готов.');
+setPhase('СТОЛ ГОТОВ', 'Начни одиночную игру или создай онлайн-комнату.');
