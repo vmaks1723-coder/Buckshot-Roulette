@@ -1,6 +1,6 @@
 # LAST CHARGE — 3D
 
-A procedural 3D arcade game built with Three.js, Express and Socket.IO. The tabletop device is a fictional energy emitter with abstract red/blue charge tokens; it is not a real-world weapon simulator.
+A procedural 3D tabletop arcade game built with Three.js, Express and Socket.IO. The models are original geometry made for this project; original Buckshot Roulette game files, models and textures are not included. The tabletop long-gun-shaped prop is decorative and non-functional.
 
 ## Run locally
 
@@ -13,15 +13,21 @@ npm start
 
 Open <http://localhost:3000>.
 
-## Online multiplayer
+## Game modes
 
-1. Open the game and choose **Создать онлайн-комнату**.
-2. Send the six-character room code to another player.
-3. The second player enters the code and presses **Войти**.
-4. When both players are shown as connected, the room creator presses **Начать матч**.
-5. The server validates turns and tools and synchronizes energy, charge count, round, and match state for both players.
+### Solo
 
-A short disconnect can be recovered automatically. The server keeps a disconnected player seat for up to 60 seconds; refreshing the page in the same browser session attempts to resume the room.
+Enter a participant name in the contract screen and start a three-stage match against the Dealer AI.
+
+### Online table
+
+1. Every participant enters a name on the contract screen.
+2. One player creates a room and shares the six-character code.
+3. Other players enter the same code. There is no fixed two-player seat limit; the lobby accepts additional participants.
+4. When at least two people are connected, the room host starts the match.
+5. Multiplayer uses one shared table and has no Dealer. Players take turns, choose another participant or themselves, and the server validates every action.
+
+The server stores room state in memory. A disconnected player has 60 seconds to reconnect. Run one Railway replica for this version; horizontal scaling requires shared room storage and a Socket.IO adapter. A server restart clears active rooms.
 
 ## Deploy to Railway
 
@@ -31,16 +37,14 @@ A short disconnect can be recovered automatically. The server keeps a disconnect
 4. The app binds to `0.0.0.0` and exposes `/health` for health checks.
 5. No database or extra environment variables are required.
 
-**Important:** room state is stored in server memory. Run one Railway service replica for this version; horizontal scaling requires a shared Socket.IO adapter and shared room storage. A server restart clears active rooms.
-
-Three.js is loaded in the browser from jsDelivr CDN. Socket.IO's browser client is served by the Express/Socket.IO server from `/socket.io/socket.io.js`.
+Three.js is loaded in the browser from jsDelivr CDN. Socket.IO's browser client is served by Express from `/socket.io/socket.io.js`.
 
 ## Controls
 
-- Play solo against the Dealer or create/join a private online room.
-- Click the glowing energy emitter on the table to choose a target.
-- Click a 3D tool on the table to use it.
-- Toggle sound with the bottom controls.
+- Click the tabletop prop to choose a target.
+- Click a 3D item to use it: magnifying glass, cigarettes, beer, hacksaw or handcuffs.
+- Use the buttons to switch targets or inspect the charge queue.
+- Toggle sound in the bottom controls.
 
 ## Project structure
 
