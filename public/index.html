@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090b0c">
+  <meta name="description" content="A dark 3D game of chance against the Dealer.">
+  <title>LAST CHARGE — 3D</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Oswald:wght@400;500;600;700&display=swap');
+    :root {
+      color-scheme: dark;
+      --bg: #090b0c;
+      --panel: rgba(8, 11, 12, .88);
+      --line: rgba(196, 206, 195, .2);
+      --muted: #89918c;
+      --text: #e4e6dc;
+      --red: #f04e4e;
+      --blue: #70d7ef;
+      --green: #9ce6b2;
+      --amber: #e0b56d;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+    body { font-family: 'IBM Plex Mono', monospace; user-select: none; }
+    #scene { position: fixed; inset: 0; display: block; width: 100%; height: 100%; outline: none; }
+    .grain { pointer-events: none; position: fixed; inset: 0; z-index: 3; opacity: .10; mix-blend-mode: screen; background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.32'/%3E%3C/svg%3E"); }
+    .vignette { pointer-events: none; position: fixed; inset: 0; z-index: 2; background: radial-gradient(ellipse at 50% 43%, transparent 28%, rgba(0,0,0,.25) 70%, rgba(0,0,0,.72) 130%); }
+    .topbar { position: fixed; z-index: 5; top: 18px; left: 20px; right: 20px; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; gap: 18px; }
+    .brand { display: flex; flex-direction: column; gap: 3px; text-shadow: 0 2px 12px #000; }
+    .brand strong { font: 600 25px/1 'Oswald', sans-serif; letter-spacing: .16em; }
+    .brand span { color: #8d9991; font-size: 9px; letter-spacing: .22em; }
+    .round-box { border: 1px solid var(--line); background: rgba(5,7,8,.7); padding: 9px 14px; min-width: 130px; text-align: center; backdrop-filter: blur(8px); }
+    .round-box small { display: block; color: var(--muted); font-size: 9px; letter-spacing: .18em; }
+    .round-box b { display: block; margin-top: 2px; font: 500 20px 'Oswald', sans-serif; letter-spacing: .1em; }
+    .hud { position: fixed; z-index: 5; top: 82px; left: 20px; right: 20px; display: flex; justify-content: space-between; gap: 14px; pointer-events: none; }
+    .health-card { width: min(250px, 34vw); padding: 11px 13px 10px; background: linear-gradient(135deg, rgba(5,8,8,.86), rgba(11,14,14,.62)); border: 1px solid var(--line); box-shadow: 0 8px 26px rgba(0,0,0,.22); backdrop-filter: blur(7px); }
+    .health-head { display:flex; justify-content:space-between; align-items:center; font-size:10px; letter-spacing:.14em; color:#c1c8bf; }
+    .health-head strong { font: 500 17px 'Oswald', sans-serif; letter-spacing:.04em; color:var(--text); }
+    .health-bars { display:flex; gap:4px; margin-top:9px; }
+    .health-bars i { flex:1; height:7px; background:rgba(180,190,180,.12); border:1px solid rgba(255,255,255,.07); }
+    .health-bars i.on { background:#b9e8c2; box-shadow:0 0 9px rgba(140,240,170,.35); border-color:#c4f4ce; }
+    .health-card.dealer .health-bars i.on { background:#e55a58; border-color:#f47a6c; box-shadow:0 0 9px rgba(240,78,78,.32); }
+    .health-card.dealer .health-head strong { color:#f08b7f; }
+    .center-status { position: fixed; z-index: 5; left: 50%; top: 48%; transform: translate(-50%,-50%); pointer-events:none; text-align:center; width:min(440px, 70vw); text-shadow:0 2px 12px #000; }
+    #phase { font: 500 17px 'Oswald', sans-serif; letter-spacing:.19em; color:#e7e8df; text-transform:uppercase; }
+    #subphase { margin-top:7px; color:#9da79f; font-size:10px; letter-spacing:.08em; line-height:1.55; }
+    .bottom-panel { position: fixed; z-index: 6; left: 20px; right: 20px; bottom: 18px; display:flex; align-items:flex-end; justify-content:space-between; gap:14px; pointer-events:none; }
+    .log { width:min(340px, 42vw); min-height:82px; padding:10px 12px; border-left:2px solid rgba(224,181,109,.72); background:linear-gradient(90deg, rgba(4,6,6,.83), rgba(4,6,6,.35)); font-size:10px; line-height:1.6; color:#aab1a9; text-shadow:0 1px 5px #000; }
+    .log strong { display:block; font-size:9px; letter-spacing:.2em; color:#d5b77e; margin-bottom:4px; }
+    #logLines { display:flex; flex-direction:column-reverse; gap:2px; }
+    .log-entry { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .log-entry:first-child { color:#e0e5db; }
+    .controls { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; pointer-events:auto; }
+    button { font:600 10px 'IBM Plex Mono', monospace; letter-spacing:.09em; color:#dfe4dc; border:1px solid rgba(210,220,210,.26); background:rgba(8,12,12,.87); padding:12px 15px; cursor:pointer; text-transform:uppercase; transition:background .16s ease, border-color .16s ease, transform .16s ease, opacity .16s ease; backdrop-filter:blur(8px); }
+    button:hover:not(:disabled) { background:rgba(37,49,43,.96); border-color:rgba(180,225,188,.7); transform:translateY(-2px); }
+    button:disabled { opacity:.32; cursor:not-allowed; }
+    button.primary { color:#08100c; background:#b7d7bb; border-color:#b7d7bb; }
+    button.primary:hover:not(:disabled) { background:#d0f0d3; }
+    button.danger { border-color:rgba(239,92,86,.65); color:#ffaaa1; }
+    .item-hint { position:fixed; z-index:8; display:none; max-width:230px; padding:8px 10px; border:1px solid rgba(202,215,201,.28); background:rgba(5,8,8,.94); color:#e2e8de; font-size:10px; line-height:1.45; pointer-events:none; box-shadow:0 10px 24px #0008; }
+    .item-hint b { display:block; color:#d7b87e; letter-spacing:.1em; margin-bottom:3px; }
+    .charge-row { position:fixed; z-index:5; left:50%; bottom:120px; transform:translateX(-50%); display:flex; gap:6px; align-items:center; pointer-events:none; opacity:0; transition:opacity .25s ease; }
+    .charge-row.visible { opacity:1; }
+    .charge-chip { width:17px; height:9px; border-radius:8px; border:1px solid #fff6; box-shadow:0 0 8px currentColor; }
+    .charge-chip.hot { color:#f0524f; background:#d93f3b; }
+    .charge-chip.cold { color:#68cde4; background:#3a9db7; }
+    .modal { position:fixed; z-index:20; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; background:rgba(0,0,0,.76); backdrop-filter:blur(9px); }
+    .modal.hidden { display:none; }
+    .modal-card { width:min(540px,100%); padding:28px; border:1px solid rgba(207,218,204,.24); background:linear-gradient(145deg,rgba(18,23,22,.98),rgba(6,8,9,.98)); box-shadow:0 24px 90px #000; }
+    .eyebrow { color:#d7b77d; font-size:9px; letter-spacing:.25em; }
+    .modal h1 { margin:10px 0 8px; font:600 clamp(34px,7vw,54px)/.98 'Oswald',sans-serif; letter-spacing:.08em; }
+    .modal p { color:#aab3a9; font-size:11px; line-height:1.8; max-width:440px; }
+    .modal-actions { display:flex; flex-wrap:wrap; gap:9px; margin-top:22px; }
+    .rules { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); color:#88938a; font-size:10px; line-height:1.8; }
+    .rules b { color:#cbd5c9; font-weight:500; }
+    .flash { position:fixed; z-index:10; inset:0; pointer-events:none; opacity:0; background:#dbe9d8; mix-blend-mode:screen; }
+    .flash.active { animation:flash .48s ease-out; }
+    @keyframes flash { 0%{opacity:.42} 100%{opacity:0} }
+    .screen-note { position:fixed; z-index:4; left:50%; top:18px; transform:translateX(-50%); color:#6f7a72; font-size:8px; letter-spacing:.2em; text-align:center; pointer-events:none; }
+    @media (max-width:680px) {
+      .topbar { top:11px; left:11px; right:11px; }
+      .brand strong { font-size:19px; }
+      .round-box { min-width:96px; padding:7px 9px; }
+      .hud { top:70px; left:11px; right:11px; }
+      .health-card { width:calc(50% - 5px); padding:8px; }
+      .health-head { font-size:8px; }
+      .health-head strong { font-size:14px; }
+      .center-status { top:45%; }
+      #phase { font-size:14px; }
+      .bottom-panel { left:11px; right:11px; bottom:10px; flex-direction:column-reverse; align-items:stretch; }
+      .log { width:100%; min-height:54px; padding:7px 9px; }
+      .controls { justify-content:center; }
+      button { padding:10px 10px; font-size:9px; }
+      .charge-row { bottom:126px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene" aria-label="3D game scene"></canvas>
+  <div class="vignette"></div>
+  <div class="grain"></div>
+  <div class="screen-note">NO SIGNAL · PRIVATE ROOM 09 · DO NOT TRUST THE DEALER</div>
+
+  <header class="topbar">
+    <div class="brand"><strong>LAST CHARGE</strong><span>AN UNFRIENDLY GAME OF CHANCE</span></div>
+    <div class="round-box"><small>СТАДИЯ</small><b id="roundLabel">01 / 03</b></div>
+  </header>
+
+  <section class="hud" aria-live="polite">
+    <div class="health-card player">
+      <div class="health-head"><span>ОПЕРАТОР</span><strong id="playerHpText">02 / 02</strong></div>
+      <div class="health-bars" id="playerHpBars"></div>
+    </div>
+    <div class="health-card dealer">
+      <div class="health-head"><span>ДИЛЕР</span><strong id="dealerHpText">02 / 02</strong></div>
+      <div class="health-bars" id="dealerHpBars"></div>
+    </div>
+  </section>
+
+  <div class="center-status" aria-live="polite">
+    <div id="phase">ПРОВЕРКА СИСТЕМЫ</div>
+    <div id="subphase">Подключение к комнате...</div>
+  </div>
+
+  <div class="charge-row" id="chargeRow" aria-label="Показ зарядов"></div>
+
+  <section class="bottom-panel">
+    <div class="log"><strong>ЖУРНАЛ СЕАНСА</strong><div id="logLines"></div></div>
+    <div class="controls" id="controls">
+      <button id="inspectBtn" type="button">Осмотреть стол</button>
+      <button id="soundBtn" type="button">Звук: выкл.</button>
+    </div>
+  </section>
+
+  <div class="item-hint" id="itemHint"></div>
+  <div class="flash" id="flash"></div>
+
+  <div class="modal" id="startModal">
+    <div class="modal-card">
+      <div class="eyebrow">СЕАНС 09 · ПРОТОКОЛ НЕИЗВЕСТЕН</div>
+      <h1>LAST<br>CHARGE</h1>
+      <p>Ты за столом. Напротив — Дилер. В ячейке смешаны безопасные и нестабильные импульсы. Здесь побеждает не тот, кто быстрее, а тот, кто лучше читает вероятности.</p>
+      <div class="modal-actions"><button class="primary" id="startBtn" type="button">Начать сеанс</button><button id="howBtn" type="button">Правила</button></div>
+      <div class="rules" id="rulesText"><b>Цель:</b> пройти три стадии и обнулить энергию Дилера. Сначала увидишь расклад зарядов, затем он перемешается. Кликни по излучателю, чтобы выбрать цель, или используй предметы на столе. <br><b>Голубой заряд:</b> безопасный. <b>Красный:</b> нестабильный. Разряд в себя безопасным зарядом сохраняет ход.</div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="endModal">
+    <div class="modal-card">
+      <div class="eyebrow" id="endEyebrow">СЕАНС ЗАВЕРШЁН</div>
+      <h1 id="endTitle">КОНЕЦ ИГРЫ</h1>
+      <p id="endText"></p>
+      <div class="modal-actions"><button class="primary" id="restartBtn" type="button">Играть снова</button></div>
+    </div>
+  </div>
+
+  <script type="module" src="/game.js"></script>
+</body>
+</html>
