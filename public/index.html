@@ -37,10 +37,13 @@
     .multiplayer-roster { display:none; width:100%; overflow-x:auto; gap:8px; padding:2px 0 8px; pointer-events:auto; scrollbar-width:thin; }
     .hud.online .health-card { display:none; }
     .hud.online .multiplayer-roster { display:flex; }
-    .roster-card { flex:0 0 148px; padding:8px 10px; border:1px solid rgba(220,225,210,.3); background:rgba(9,14,13,.83); backdrop-filter:blur(7px); box-shadow:0 6px 20px #0005; }
+    .roster-card { position:relative; flex:0 0 148px; display:grid; grid-template-columns:24px 1fr; column-gap:7px; align-items:center; padding:8px 10px; border:1px solid rgba(220,225,210,.3); background:rgba(9,14,13,.83); backdrop-filter:blur(7px); box-shadow:0 6px 20px #0005; }
     .roster-card.self { border-color:rgba(183,215,187,.75); }
     .roster-card.turn { box-shadow:0 0 0 1px rgba(224,181,109,.45),0 0 18px rgba(224,181,109,.14); }
-    .roster-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:10px; color:#e7e8df; }
+    .roster-avatar { grid-row:span 2; display:grid; place-items:center; width:24px; height:24px; border:1px solid rgba(224,181,109,.55); border-radius:50%; color:#e4c78d; background:radial-gradient(circle at 35% 30%,#565044,#151816 72%); font:600 11px 'Oswald',sans-serif; }
+    .roster-name { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:10px; color:#e7e8df; }
+    .roster-state { grid-column:2; }
+    .roster-bars { grid-column:1 / -1; }
     .roster-state { color:#b2bdaf; font-size:8px; margin-top:3px; letter-spacing:.08em; }
     .roster-bars { display:flex; gap:3px; margin-top:7px; }
     .roster-bars i { flex:1; height:5px; background:#ffffff1a; }
@@ -54,7 +57,7 @@
     .health-bars i.on { background:#b9e8c2; box-shadow:0 0 9px rgba(140,240,170,.35); border-color:#c4f4ce; }
     .health-card.dealer .health-bars i.on { background:#e55a58; border-color:#f47a6c; box-shadow:0 0 9px rgba(240,78,78,.32); }
     .health-card.dealer .health-head strong { color:#f08b7f; }
-    .center-status { position: fixed; z-index: 5; left: 50%; top: 48%; transform: translate(-50%,-50%); pointer-events:none; text-align:center; width:min(440px, 70vw); text-shadow:0 2px 12px #000; }
+    .center-status { position: fixed; z-index: 5; left: 50%; top: auto; bottom: 138px; transform: translateX(-50%); pointer-events:none; text-align:center; width:min(440px, 70vw); text-shadow:0 2px 12px #000; }
     #phase { font: 500 17px 'Oswald', sans-serif; letter-spacing:.19em; color:#e7e8df; text-transform:uppercase; }
     #subphase { margin-top:7px; color:#9da79f; font-size:10px; letter-spacing:.08em; line-height:1.55; }
     .bottom-panel { position: fixed; z-index: 6; left: 20px; right: 20px; bottom: 18px; display:flex; align-items:flex-end; justify-content:space-between; gap:14px; pointer-events:none; }
@@ -72,9 +75,12 @@
     button.danger { border-color:rgba(239,92,86,.65); color:#ffaaa1; }
     .item-hint { position:fixed; z-index:8; display:none; max-width:230px; padding:8px 10px; border:1px solid rgba(202,215,201,.28); background:rgba(5,8,8,.94); color:#e2e8de; font-size:10px; line-height:1.45; pointer-events:none; box-shadow:0 10px 24px #0008; }
     .item-hint b { display:block; color:#d7b87e; letter-spacing:.1em; margin-bottom:3px; }
-    .charge-row { position:fixed; z-index:5; left:50%; bottom:120px; transform:translateX(-50%); display:flex; gap:6px; align-items:center; pointer-events:none; opacity:0; transition:opacity .25s ease; }
+    .charge-row { position:fixed; z-index:8; left:50%; top:142px; bottom:auto; transform:translateX(-50%); display:flex; gap:8px; align-items:center; padding:8px 12px; border:1px solid rgba(220,210,185,.3); background:rgba(7,9,9,.78); box-shadow:0 6px 24px #0008; pointer-events:none; opacity:0; transition:opacity .25s ease, transform .25s ease; }
     .charge-row.visible { opacity:1; }
-    .charge-chip { width:17px; height:9px; border-radius:8px; border:1px solid #fff6; box-shadow:0 0 8px currentColor; }
+    .charge-chip { position:relative; width:24px; height:11px; border-radius:8px; border:1px solid #fff8; box-shadow:0 0 10px currentColor; transform:translateY(-2px); }
+    .charge-row.visible { transform:translate(-50%, 0); }
+    .charge-row:not(.visible) { transform:translate(-50%, -8px); }
+    .charge-caption { margin-right:5px; color:#d5c7a8; font-size:8px; letter-spacing:.14em; white-space:nowrap; }
     .charge-chip.hot { color:#f0524f; background:#d93f3b; }
     .charge-chip.cold { color:#68cde4; background:#3a9db7; }
     .modal { position:fixed; z-index:20; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; background:rgba(0,0,0,.72); backdrop-filter:blur(9px); }
@@ -100,6 +106,27 @@
     .room-code { margin:6px 0 12px; color:#d5b77e; font:600 28px 'Oswald',sans-serif; letter-spacing:.22em; }
     .room-members { display:flex; flex-direction:column; gap:5px; color:#aab3a9; font-size:10px; max-height:130px; overflow:auto; padding-right:4px; }
     .room-lobby-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    .contract-select { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin-top:12px; }
+    .contract-select label { display:flex; flex-direction:column; gap:6px; color:#9da79f; font-size:9px; letter-spacing:.12em; }
+    .contract-select select { width:100%; padding:11px 12px; color:#f1ead8; background:#0b100f; border:1px solid rgba(224,181,109,.42); outline:none; font:600 10px 'IBM Plex Mono',monospace; }
+    .contract-info { margin-top:8px; color:#b5aa91; font-size:9px; line-height:1.55; }
+    .achievement-strip { display:flex; gap:7px; flex-wrap:wrap; margin-top:12px; }
+    .achievement-chip { padding:6px 8px; border:1px solid rgba(224,181,109,.22); background:rgba(224,181,109,.07); color:#d9c18e; font-size:8px; letter-spacing:.06em; }
+    .achievement-chip.locked { color:#737a72; border-color:#ffffff17; background:#0002; }
+    .ready-status { margin-top:9px; color:#aab8a8; font-size:9px; }
+    .vote-row { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+    .vote-row button { padding:8px 10px; font-size:8px; }
+    .vote-row button.selected { border-color:#e0b56d; color:#ffe0a2; background:#6b4c251c; }
+    .quick-chat { position:fixed; z-index:7; right:20px; top:160px; display:none; flex-direction:column; gap:5px; pointer-events:auto; }
+    .quick-chat.visible { display:flex; }
+    .quick-chat button { padding:7px 9px; font-size:8px; text-align:left; }
+    .chat-toast { position:fixed; z-index:9; left:50%; bottom:110px; transform:translateX(-50%); padding:9px 13px; border:1px solid rgba(220,210,185,.32); background:rgba(5,8,7,.9); color:#e7dfc9; font-size:10px; opacity:0; transition:opacity .2s ease; pointer-events:none; white-space:nowrap; }
+    .chat-toast.visible { opacity:1; }
+    .event-overlay { position:fixed; z-index:9; inset:0; display:grid; place-items:center; pointer-events:none; opacity:0; transition:opacity .25s; background:radial-gradient(ellipse,transparent 30%,rgba(0,0,0,.68)); }
+    .event-overlay.visible { opacity:1; }
+    .event-overlay strong { color:#e6c88d; font:600 clamp(20px,4vw,36px) 'Oswald',sans-serif; letter-spacing:.18em; text-shadow:0 4px 20px #000; }
+    .achievement-toast { position:fixed; z-index:25; left:50%; top:18px; transform:translate(-50%,-16px); opacity:0; padding:10px 15px; border:1px solid rgba(224,181,109,.55); background:rgba(13,15,13,.96); color:#ead3a2; font-size:9px; letter-spacing:.08em; pointer-events:none; transition:opacity .25s, transform .25s; }
+    .achievement-toast.visible { opacity:1; transform:translate(-50%,0); }
     .net-badge { position:fixed; z-index:6; top:55px; left:50%; transform:translateX(-50%); display:none; padding:5px 9px; border:1px solid rgba(180,210,185,.24); background:rgba(3,8,7,.84); color:#a9c5ad; font-size:9px; letter-spacing:.12em; pointer-events:none; }
     .net-badge.visible { display:block; }
     @media (max-width:560px) { .room-tools { grid-template-columns:1fr; } .modal-card { padding:21px; } .room-code { font-size:24px; } }
@@ -117,13 +144,16 @@
       .health-card { width:calc(50% - 5px); padding:8px; }
       .health-head { font-size:8px; }
       .health-head strong { font-size:14px; }
-      .center-status { top:45%; }
+      .center-status { bottom:160px; }
       #phase { font-size:14px; }
       .bottom-panel { left:11px; right:11px; bottom:10px; flex-direction:column-reverse; align-items:stretch; }
       .log { width:100%; min-height:54px; padding:7px 9px; }
       .controls { justify-content:center; }
       button { padding:10px 10px; font-size:9px; }
-      .charge-row { bottom:126px; }
+      .charge-row { top:145px; gap:5px; padding:7px 9px; }
+      .charge-chip { width:18px; height:9px; }
+      .quick-chat { right:10px; top:auto; bottom:145px; flex-direction:row; flex-wrap:wrap; justify-content:flex-end; max-width:75vw; }
+      .contract-select { grid-template-columns:1fr; }
     }
   </style>
 </head>
@@ -156,7 +186,11 @@
     <div id="subphase">Начни одиночную игру или создай онлайн-комнату.</div>
   </div>
 
-  <div class="charge-row" id="chargeRow" aria-label="Показ зарядов"></div>
+  <div class="charge-row" id="chargeRow" aria-label="Показ зарядов"><span class="charge-caption">РАСКЛАД</span></div>
+  <div class="quick-chat" id="quickChat" aria-label="Быстрые сообщения"><button type="button" data-chat="Хороший ход.">Хороший ход</button><button type="button" data-chat="Думаю...">Думаю...</button><button type="button" data-chat="Твоя очередь.">Твоя очередь</button><button type="button" data-chat="Удачи.">Удачи</button></div>
+  <div class="chat-toast" id="chatToast"></div>
+  <div class="event-overlay" id="eventOverlay"><strong id="eventTitle">СЛУЧАЙНОЕ СОБЫТИЕ</strong></div>
+  <div class="achievement-toast" id="achievementToast"></div>
 
   <section class="bottom-panel">
     <div class="log"><strong>ЖУРНАЛ СЕАНСА</strong><div id="logLines"></div></div>
@@ -175,7 +209,10 @@
       <h1>LAST<br>CHARGE</h1>
       <p>Перед тобой контракт на участие в закрытой игре. Укажи имя, выбери одиночный стол с Дилером или собери онлайн-стол с другими игроками.</p>
       <input class="contract-name" id="contractName" type="text" maxlength="18" autocomplete="nickname" placeholder="ВПИШИ ИМЯ УЧАСТНИКА" aria-label="Имя участника">
-      <div class="contract-paper"><b>УСЛОВИЯ:</b> один стол · три стадии · случайный порядок зарядов · предметы доступны по ходу матча. Подтверждая участие, ты принимаешь игровые правила.</div>
+      <div class="contract-select"><label>ТИП КОНТРАКТА<select id="contractType"><option value="standard">Стандарт · 3 стадии</option><option value="quick">Короткий · 1 стадия</option><option value="endurance">Испытание · 5 стадий</option></select></label><label>ПРОГРЕСС<select id="contractGoal"><option value="survive">Выжить до конца</option><option value="tools">Использовать 3 предмета</option><option value="perfect">Сохранить энергию</option></select></label></div>
+      <div class="contract-info" id="contractInfo">Стандартный контракт: три стадии, обычная сложность и награда-печать за прохождение. Никаких ставок и потери прогресса.</div>
+      <div class="contract-paper"><b>УСЛОВИЯ:</b> один стол · выбранное число стадий · случайные события · предметы и достижения. Подтверждая участие, ты принимаешь игровые правила.</div>
+      <div class="achievement-strip" id="achievementStrip"></div>
       <div class="modal-actions"><button class="primary" id="startBtn" type="button">Подписать · соло с Дилером</button><button id="howBtn" type="button">Правила</button></div>
       <div class="room-tools">
         <button id="createRoomBtn" type="button">Создать онлайн-комнату</button>
@@ -186,9 +223,11 @@
         <div class="eyebrow">ОНЛАЙН-СТОЛ · БЕЗ ДИЛЕРА</div>
         <div class="room-code" id="roomCodeText">------</div>
         <div class="room-members" id="roomMembers"><span>Оператор 1 · подключён</span><span>Остальные участники · ожидаются</span></div>
-        <div class="room-lobby-actions"><button class="primary" id="hostStartBtn" type="button" disabled>Начать матч</button><button id="leaveRoomBtn" type="button">Покинуть комнату</button></div>
+        <div class="vote-row" id="voteRow"><button type="button" data-vote="standard">Стандарт</button><button type="button" data-vote="chaos">Хаос</button><button type="button" data-vote="tactics">Тактика</button></div>
+        <div class="ready-status" id="readyStatus">Подтверди готовность, затем создатель запустит матч.</div>
+        <div class="room-lobby-actions"><button id="readyBtn" type="button">Готов</button><button class="primary" id="hostStartBtn" type="button" disabled>Начать матч</button><button id="leaveRoomBtn" type="button">Покинуть комнату</button></div>
       </div>
-      <div class="rules" id="rulesText"><b>Цель:</b> в одиночке пройти три стадии против Дилера; в онлайне — остаться последним участником за общим столом. Сначала увидишь расклад, затем заряды перемешаются. <br><b>Предметы:</b> лупа, сигареты, пиво, ножовка и наручники. Безопасный заряд в себя сохраняет ход.</div>
+      <div class="rules" id="rulesText"><b>Цель:</b> выполнить контракт против Дилера в одиночке или остаться последним участником общего онлайн-стола. Камера всегда смотрит строго сверху — виден только стол. <br><b>Предметы:</b> лупа, сигареты, пиво, ножовка, наручники и редкий изолятор. Есть быстрые сообщения, голосование за правила, случайные события и достижения. Онлайн-участники видят общую очередь и ход друг друга.</div>
     </div>
   </div>
 

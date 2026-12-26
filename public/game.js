@@ -26,6 +26,18 @@ const opponentLabel = document.querySelector('#opponentLabel');
 const hud = document.querySelector('#hud');
 const multiplayerRoster = document.querySelector('#multiplayerRoster');
 const contractNameInput = document.querySelector('#contractName');
+const contractTypeSelect = document.querySelector('#contractType');
+const contractGoalSelect = document.querySelector('#contractGoal');
+const contractInfoEl = document.querySelector('#contractInfo');
+const readyBtn = document.querySelector('#readyBtn');
+const readyStatusEl = document.querySelector('#readyStatus');
+const voteRowEl = document.querySelector('#voteRow');
+const quickChatEl = document.querySelector('#quickChat');
+const chatToastEl = document.querySelector('#chatToast');
+const eventOverlayEl = document.querySelector('#eventOverlay');
+const eventTitleEl = document.querySelector('#eventTitle');
+const achievementToastEl = document.querySelector('#achievementToast');
+const achievementStripEl = document.querySelector('#achievementStrip');
 
 const socket = typeof window.io === 'function' ? window.io({
   autoConnect: true,
@@ -37,19 +49,33 @@ const socket = typeof window.io === 'function' ? window.io({
 }) : null;
 
 const ROUND_HP = [2, 4, 5];
+const CONTRACTS = {
+  standard: { name: 'Стандарт', stages: 3, hp: [2, 4, 5], description: 'Три стадии, обычная сложность.' },
+  quick: { name: 'Короткий', stages: 1, hp: [2], description: 'Одна короткая стадия для быстрой партии.' },
+  endurance: { name: 'Испытание', stages: 5, hp: [2, 3, 4, 4, 5], description: 'Пять стадий и более длинная партия.' }
+};
+const ACHIEVEMENTS = {
+  first: 'Первый контракт',
+  tools: 'Инструмент в деле',
+  perfect: 'Без потерь',
+  online: 'Связь установлена',
+  endurance: 'Долгая смена'
+};
 const TOOL_INFO = {
   lens: { name: 'ЛУПА', description: 'Показывает тип следующего заряда.', tint: 0x9bdce5 },
   med: { name: 'СИГАРЕТЫ', description: 'Восстанавливают 1 единицу энергии.', tint: 0xd8d0b4 },
   eject: { name: 'ПИВО', description: 'Позволяет выбросить следующий заряд из очереди.', tint: 0xc99a42 },
   boost: { name: 'НОЖОВКА', description: 'Усиливает следующий красный заряд.', tint: 0xb9c0b9 },
-  lock: { name: 'НАРУЧНИКИ', description: 'Следующий игрок пропустит ход.', tint: 0xb3bac0 }
+  lock: { name: 'НАРУЧНИКИ', description: 'Следующий участник пропустит ход.', tint: 0xb3bac0 },
+  shield: { name: 'ИЗОЛЯТОР', description: 'Редкий предмет: поглощает следующий импульс урона.', tint: 0xd8b66d }
 };
 
 let scene, camera, renderer, clock;
 let raycaster, pointer;
 let tableObjects = [];
 let itemMeshes = [];
-let emitterPivot, emitterGroup, dealerGroup, lampGroup;
+let emitterPivot, emitterGroup, dealerGroup, dealerMarker, lampGroup;
+let onlineSeatMarkers = [];
 let hoverObject = null;
 let audioContext = null;
 let masterGain = null;
@@ -76,7 +102,8 @@ let dealerSkip = false;
 let playerSkip = false;
 let turnToken = 0;
 let revealTimer = null;
-let emitterTargetY = 0;
+let emitterTargetY = Math.PI / 2;
+let emitterBaseY = Math.PI / 2;
 let emitterTargetX = 0;
 let emitterShake = 0;
 let dealerMood = 0;
@@ -94,14 +121,33 @@ let roomSocketReady = false;
 let onlineRoster = [];
 let participantName = '';
 let currentTurnSeat = -1;
+let selectedContract = 'standard';
+let selectedGoal = 'survive';
+let contractStages = 3;
+let contractHp = [2, 4, 5];
+let playerShield = false;
+let dealerShield = false;
+let currentRandomEvent = null;
+let lastAppliedEventId = 0;
+let toolsUsedThisRun = 0;
+let hitShakeUntil = 0;
+let hitShakePower = 0;
+let achievementData = { unlocked: [], stamps: 0 };
+let chatToastTimer = null;
+let onlineContractType = 'standard';
+let lastEventMagazineId = 0;
+let blackoutUntil = 0;
 
 try {
   roomSession = JSON.parse(sessionStorage.getItem('lastChargeRoom') || 'null');
+  const savedAchievements = JSON.parse(localStorage.getItem('lastChargeAchievements') || 'null');
+  if (savedAchievements && Array.isArray(savedAchievements.unlocked)) achievementData = savedAchievements;
 } catch (_) {
   roomSession = null;
 }
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const nowWithin = deadline => performance.now() < deadline;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
@@ -125,7 +171,7 @@ function showFlash() {
 }
 
 function updateHud() {
-  roundLabel.textContent = `${String(round).padStart(2, '0')} / 03`;
+  roundLabel.textContent = `${String(round).padStart(2, '0')} / ${String(contractStages).padStart(2, '0')}`;
   if (onlineMode) {
     hud?.classList.add('online');
     renderMultiplayerRoster();
@@ -147,12 +193,15 @@ function renderMultiplayerRoster() {
   for (const player of sorted) {
     const card = document.createElement('div');
     card.className = `roster-card${player.seat === onlineSeat ? ' self' : ''}${player.seat === currentTurnSeat ? ' turn' : ''}${player.eliminated ? ' out' : ''}`;
+    const avatar = document.createElement('div');
+    avatar.className = 'roster-avatar';
+    avatar.textContent = (player.name || '?').trim().slice(0, 1).toUpperCase();
     const name = document.createElement('div');
     name.className = 'roster-name';
     name.textContent = player.seat === onlineSeat ? `${player.name} · ВЫ` : player.name;
     const state = document.createElement('div');
     state.className = 'roster-state';
-    state.textContent = player.eliminated ? 'ВЫБЫЛ' : (!player.connected ? 'СВЯЗЬ ПОТЕРЯНА' : (player.seat === currentTurnSeat ? 'ХОДИТ' : 'ЗА СТОЛОМ'));
+    state.textContent = player.eliminated ? 'НАБЛЮДАЕТ' : (!player.connected ? 'СВЯЗЬ ПОТЕРЯНА' : (player.seat === currentTurnSeat ? 'ХОДИТ' : 'ЗА СТОЛОМ'));
     const bars = document.createElement('div');
     bars.className = 'roster-bars';
     const hp = Math.max(0, player.hp || 0);
@@ -161,9 +210,100 @@ function renderMultiplayerRoster() {
       if (i < hp) segment.className = 'on';
       bars.append(segment);
     }
-    card.append(name, state, bars);
+    card.append(avatar, name, state, bars);
     multiplayerRoster.append(card);
   }
+  renderOnlineSeatMarkers(sorted);
+}
+
+function clearOnlineSeatMarkers() {
+  for (const marker of onlineSeatMarkers) {
+    scene.remove(marker);
+    marker.traverse(object => {
+      if (object.geometry) object.geometry.dispose();
+      if (object.material) {
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        materials.forEach(material => {
+          if (material.map) material.map.dispose();
+          material.dispose();
+        });
+      }
+    });
+  }
+  onlineSeatMarkers = [];
+}
+
+function renderOnlineSeatMarkers(players = []) {
+  if (!scene) return;
+  clearOnlineSeatMarkers();
+  const active = players.slice().sort((a, b) => a.seat - b.seat);
+  if (!onlineMode || !active.length) return;
+
+  // Evenly distribute seat markers around the four edges of the same table.
+  const halfWidth = 3.43;
+  const halfDepth = 1.66;
+  const topLength = halfWidth * 2;
+  const sideLength = halfDepth * 2;
+  const perimeter = 2 * (topLength + sideLength);
+  const radius = clamp(Math.min(.13, perimeter / Math.max(active.length, 1) * .34), .045, .13);
+
+  active.forEach((player, index) => {
+    const distance = (((index + .5) / active.length) * perimeter + perimeter * .18) % perimeter;
+    let x, z;
+    if (distance < topLength) {
+      x = -halfWidth + distance; z = -halfDepth;
+    } else if (distance < topLength + sideLength) {
+      x = halfWidth; z = -halfDepth + (distance - topLength);
+    } else if (distance < topLength * 2 + sideLength) {
+      x = halfWidth - (distance - topLength - sideLength); z = halfDepth;
+    } else {
+      x = -halfWidth; z = halfDepth - (distance - topLength * 2 - sideLength);
+    }
+
+    const isSelf = player.seat === onlineSeat;
+    const isTurn = player.seat === currentTurnSeat;
+    const inactive = player.eliminated || !player.connected || player.hp <= 0;
+    const baseColor = inactive ? 0x454b47 : (isTurn ? 0xc49b50 : (isSelf ? 0x4f9a84 : 0x67736c));
+    const glowColor = inactive ? 0x69716b : (isTurn ? 0xe7bd6e : (isSelf ? 0x75ddba : 0x9aa69c));
+    const marker = new THREE.Group();
+    marker.position.set(x, 1.018, z);
+    marker.userData.isTurn = isTurn;
+    marker.userData.baseRadius = radius;
+
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius * 1.08, .055, 22),
+      new THREE.MeshStandardMaterial({ color: baseColor, metalness: .78, roughness: .34, emissive: glowColor, emissiveIntensity: isTurn ? .48 : .12 })
+    );
+    base.castShadow = true;
+    marker.add(base);
+
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(radius * .88, Math.max(.009, radius * .1), 6, 24),
+      new THREE.MeshStandardMaterial({ color: glowColor, metalness: .65, roughness: .28, emissive: glowColor, emissiveIntensity: isTurn ? 1.15 : .35 })
+    );
+    rim.rotation.x = -Math.PI / 2;
+    rim.position.y = .031;
+    marker.add(rim);
+
+    const badgeCanvas = document.createElement('canvas');
+    badgeCanvas.width = badgeCanvas.height = 96;
+    const context = badgeCanvas.getContext('2d');
+    context.clearRect(0, 0, 96, 96);
+    context.fillStyle = inactive ? '#8b928c' : '#f1ead9';
+    context.font = '700 54px Arial';
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText((player.name || '?').trim().slice(0, 1).toUpperCase(), 48, 50);
+    const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
+    badgeTexture.colorSpace = THREE.SRGBColorSpace;
+    const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTexture, transparent: true, depthTest: true, depthWrite: false }));
+    badge.scale.set(radius * 1.2, radius * 1.2, 1);
+    badge.position.y = .067;
+    marker.add(badge);
+
+    scene.add(marker);
+    onlineSeatMarkers.push(marker);
+  });
 }
 
 function renderHpBars(container, hp, max) {
@@ -247,9 +387,10 @@ function initThree() {
   scene.background = new THREE.Color(0x171b1a);
   scene.fog = new THREE.FogExp2(0x171b1a, 0.022);
 
-  camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.1, 80);
-  camera.position.set(0, 2.45, 7.7);
-  camera.lookAt(0, 1.15, -0.5);
+  camera = new THREE.OrthographicCamera(-4, 4, 2.25, -2.25, 0.1, 40);
+  camera.position.set(0, 11.5, 0);
+  camera.up.set(0, 0, -1);
+  camera.lookAt(0, .88, 0);
 
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
@@ -268,8 +409,12 @@ function initThree() {
   createTable();
   createLamp();
   createDealer();
+  if (dealerGroup) dealerGroup.visible = false;
+  createDealerMarker();
   createEmitter();
-  createSetDressing();
+  createTableDecals();
+  createChargeTray();
+  updateCameraFrustum();
 
   window.addEventListener('resize', onResize);
   canvas.addEventListener('pointermove', onPointerMove);
@@ -311,51 +456,24 @@ function makeMetalTexture() {
 }
 
 function createRoom() {
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x303635, roughness: .96, metalness: .12 });
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x202725, roughness: .95, metalness: .18 });
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(15, 8, .25), wallMat);
-  backWall.position.set(0, 3.2, -4.8);
-  backWall.receiveShadow = true;
-  scene.add(backWall);
-  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(.25, 8, 12), wallMat);
-  leftWall.position.set(-7.4, 3.2, 0);
-  leftWall.receiveShadow = true;
-  scene.add(leftWall);
-  const rightWall = leftWall.clone();
-  rightWall.position.x = 7.4;
-  scene.add(rightWall);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), floorMat);
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.y = -.05;
-  floor.receiveShadow = true;
-  scene.add(floor);
-
-  const ambient = new THREE.HemisphereLight(0xd0d8cf, 0x34322d, 1.05);
+  // The camera is intentionally locked to a straight overhead tabletop view.
+  // Room atmosphere is carried by lighting, table materials, and restrained vignette.
+  scene.background = new THREE.Color(0x080a09);
+  scene.fog = null;
+  const ambient = new THREE.HemisphereLight(0xdce3d6, 0x27221d, 1.45);
   scene.add(ambient);
-  const fill = new THREE.PointLight(0x9da99c, 20, 19, 1.6);
-  fill.position.set(-3.2, 3.7, 1.5);
+  scene.userData.ambientLight = ambient;
+  const fill = new THREE.PointLight(0xb9c9b9, 28, 14, 1.55);
+  fill.position.set(-2.8, 5.2, 1.4);
   scene.add(fill);
-  const tableFill = new THREE.PointLight(0xffd5a0, 17, 12, 1.45);
-  tableFill.position.set(1.6, 3.8, 1.6);
-  scene.add(tableFill);
-
-  // Distant wall details.
-  const pipeMat = new THREE.MeshStandardMaterial({ color: 0x303a38, metalness: .8, roughness: .55 });
-  for (const x of [-5.9, 5.9]) {
-    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(.055, .055, 5.8, 10), pipeMat);
-    pipe.position.set(x, 2.5, -4.55);
-    scene.add(pipe);
-    const joint = new THREE.Mesh(new THREE.TorusGeometry(.09, .035, 8, 16), pipeMat);
-    joint.rotation.x = Math.PI / 2;
-    joint.position.set(x, .8, -4.5);
-    scene.add(joint);
-  }
-  const wallPanel = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.05, .08), new THREE.MeshStandardMaterial({ color: 0x090e0e, roughness: .7, metalness: .6 }));
-  wallPanel.position.set(-4.4, 2.7, -4.62);
-  scene.add(wallPanel);
-  const panelLight = new THREE.Mesh(new THREE.BoxGeometry(1.7, .035, .02), new THREE.MeshBasicMaterial({ color: 0x8c3d34 }));
-  panelLight.position.set(-4.4, 2.93, -4.55);
-  scene.add(panelLight);
+  const warm = new THREE.PointLight(0xffc887, 34, 12, 1.45);
+  warm.position.set(2.2, 5.8, -1.2);
+  scene.add(warm);
+  const rim = new THREE.PointLight(0x8db3aa, 10, 9, 1.8);
+  rim.position.set(0, 3.2, 2.4);
+  scene.add(rim);
+  scene.userData.fillLight = fill;
+  scene.userData.flickerLights = [warm, rim];
 }
 
 function createTable() {
@@ -401,34 +519,76 @@ function createTable() {
   }
 }
 
+function createTableDecals() {
+  const rust = new THREE.MeshStandardMaterial({ color: 0x7d422d, roughness: .96, metalness: .12, transparent: true, opacity: .48 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x141917, roughness: .9, metalness: .28, transparent: true, opacity: .62 });
+  const brass = new THREE.MeshStandardMaterial({ color: 0x9b7848, metalness: .75, roughness: .4 });
+  // Wear rings, scratches and service markings make the tabletop feel used.
+  for (const [x, z, r] of [[-2.7, -.35, .28], [2.4, .58, .2], [-1.5, 1.35, .16]]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, .018, 6, 28), rust);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(x, .994, z);
+    scene.add(ring);
+  }
+  for (let i = 0; i < 34; i += 1) {
+    const length = .08 + Math.random() * .28;
+    const scratch = new THREE.Mesh(new THREE.BoxGeometry(length, .006, .012), i % 3 === 0 ? rust : dark);
+    scratch.position.set((Math.random() - .5) * 6.8, .994, (Math.random() - .5) * 3.25);
+    scratch.rotation.y = Math.random() * .9 - .45;
+    scene.add(scratch);
+  }
+  // Small brass insets and an old maintenance plate sit on the table itself.
+  for (const x of [-3.35, 3.35]) {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(.16, .025, .72), brass);
+    plate.position.set(x, .999, -.04);
+    scene.add(plate);
+  }
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(.82, .025, .28), dark);
+  plate.position.set(0, 1.0, 1.48);
+  scene.add(plate);
+  const plateLine = new THREE.Mesh(new THREE.BoxGeometry(.48, .012, .018), brass);
+  plateLine.position.set(0, 1.017, 1.48);
+  scene.add(plateLine);
+}
+
 function createLamp() {
+  // The lamp itself is outside the camera crop; its warm spot remains on the tabletop.
   lampGroup = new THREE.Group();
-  lampGroup.position.set(0, 4.7, -.1);
+  lampGroup.visible = false;
   scene.add(lampGroup);
-  const cordMat = new THREE.MeshStandardMaterial({ color: 0x111515, metalness: .45, roughness: .8 });
-  const cord = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, 1.35, 8), cordMat);
-  cord.position.y = -.68;
-  lampGroup.add(cord);
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(.16, .28, .2, 12), new THREE.MeshStandardMaterial({ color: 0x313936, metalness: .84, roughness: .4 }));
-  cap.position.y = -1.35;
-  lampGroup.add(cap);
-  const shade = new THREE.Mesh(new THREE.ConeGeometry(.52, .45, 16, 1, true), new THREE.MeshStandardMaterial({ color: 0x39413c, metalness: .82, roughness: .4, side: THREE.DoubleSide }));
-  shade.rotation.x = Math.PI;
-  shade.position.y = -1.56;
-  lampGroup.add(shade);
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(.13, 12, 12), new THREE.MeshBasicMaterial({ color: 0xffdf9a }));
-  bulb.position.y = -1.72;
-  lampGroup.add(bulb);
-  const spot = new THREE.SpotLight(0xffe2b4, 165, 16, Math.PI / 4.7, .52, 1.15);
-  spot.position.set(0, 3.1, -.1);
-  spot.target.position.set(0, .75, -.15);
+  const spot = new THREE.SpotLight(0xffdfb0, 190, 12, Math.PI / 3.2, .62, 1.1);
+  spot.position.set(0, 7.4, -.1);
+  spot.target.position.set(0, .82, -.1);
   spot.castShadow = true;
-  spot.shadow.mapSize.set(1024, 1024);
-  spot.shadow.bias = -0.00015;
+  spot.shadow.mapSize.set(1536, 1536);
+  spot.shadow.bias = -0.00012;
   scene.add(spot, spot.target);
-  const bulbGlow = new THREE.PointLight(0xffd39b, 8, 6.5, 1.8);
+  const bulbGlow = new THREE.PointLight(0xffd39b, 16, 7, 1.8);
   bulbGlow.position.copy(spot.position);
   scene.add(bulbGlow);
+  scene.userData.keyLight = spot;
+  scene.userData.bulbGlow = bulbGlow;
+}
+
+function createChargeTray() {
+  // Dedicated loading strip near the far edge of the tabletop. The revealed
+  // charge row sits clear of the decorative prop and remains readable overhead.
+  const trayMat = new THREE.MeshStandardMaterial({ color: 0x151b19, metalness: .78, roughness: .5 });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x8c704a, metalness: .82, roughness: .35 });
+  const tray = new THREE.Mesh(new THREE.BoxGeometry(3.35, .035, .42), trayMat);
+  tray.position.set(0, .995, -1.56);
+  tray.receiveShadow = true;
+  scene.add(tray);
+  for (const z of [-1.77, -1.35]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(3.35, .025, .025), railMat);
+    rail.position.set(0, 1.018, z);
+    scene.add(rail);
+  }
+  for (const x of [-1.65, 1.65]) {
+    const stop = new THREE.Mesh(new THREE.BoxGeometry(.025, .025, .42), railMat);
+    stop.position.set(x, 1.018, -1.56);
+    scene.add(stop);
+  }
 }
 
 function createDealer() {
@@ -489,12 +649,44 @@ function createDealer() {
   dealerGroup.add(chairBack);
 }
 
+function createDealerMarker() {
+  // The Dealer is represented by a small tabletop token so the overhead-only framing stays intact.
+  dealerMarker = new THREE.Group();
+  dealerMarker.position.set(0, 1.005, -1.02);
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(.34, .38, .08, 32),
+    new THREE.MeshStandardMaterial({ color: 0x171d1b, metalness: .82, roughness: .38 })
+  );
+  base.position.y = .035; base.castShadow = true; base.receiveShadow = true;
+  dealerMarker.add(base);
+  const face = new THREE.Mesh(
+    new THREE.CircleGeometry(.255, 32),
+    new THREE.MeshStandardMaterial({ color: 0x303a36, metalness: .55, roughness: .55, emissive: 0x101815 })
+  );
+  face.rotation.x = -Math.PI / 2; face.position.y = .081;
+  dealerMarker.add(face);
+  const eyeMaterial = new THREE.MeshStandardMaterial({ color: 0xff6457, emissive: 0xd52f26, emissiveIntensity: 2.4, roughness: .25 });
+  for (const x of [-.105, .105]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(.052, 14, 12), eyeMaterial);
+    eye.position.set(x, .105, -.018);
+    dealerMarker.add(eye);
+  }
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(.32, .025, .04), new THREE.MeshStandardMaterial({ color: 0x090d0c, metalness: .45, roughness: .75 }));
+  brow.position.set(0, .115, -.13);
+  dealerMarker.add(brow);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(.35, .018, 8, 36), new THREE.MeshStandardMaterial({ color: 0x9a7043, metalness: .8, roughness: .32 }));
+  rim.rotation.x = Math.PI / 2; rim.position.y = .08;
+  dealerMarker.add(rim);
+  scene.add(dealerMarker);
+}
+
 function createEmitter() {
   // Decorative, non-functional tabletop prop with a classic long-gun silhouette.
   // It intentionally has no moving or working mechanical details.
   emitterPivot = new THREE.Group();
-  emitterPivot.position.set(0, 1.02, -.08);
-  emitterPivot.rotation.y = 0;
+  emitterPivot.position.set(0, 1.02, -.02);
+  emitterPivot.rotation.y = emitterBaseY;
+  emitterPivot.rotation.z = 0;
   scene.add(emitterPivot);
   emitterGroup = new THREE.Group();
   emitterPivot.add(emitterGroup);
@@ -541,23 +733,9 @@ function createEmitter() {
   emitterGroup.traverse(obj => { if (obj.isMesh) obj.userData.clickableEmitter = true; });
 }
 
-function createSetDressing() {
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x252c29, metalness: .72, roughness: .65 });
-  const crate = new THREE.Mesh(new THREE.BoxGeometry(.72, .42, .5), crateMat);
-  crate.position.set(-5.4, .22, -3.2);
-  crate.rotation.y = -.18;
-  scene.add(crate);
-  const ventMat = new THREE.MeshStandardMaterial({ color: 0x39413d, metalness: .85, roughness: .55 });
-  for (let i = 0; i < 5; i += 1) {
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(.85, .035, .055), ventMat);
-    slat.position.set(5.2, 1.4 + i * .12, -4.56);
-    scene.add(slat);
-  }
-}
-
 function createToolMesh(type, x, z) {
   const group = new THREE.Group();
-  group.position.set(x, 1.04, z);
+  group.position.set(x, 1.015, z);
   group.userData.toolType = type;
   group.userData.baseY = group.position.y;
   group.scale.setScalar(1.2);
@@ -598,13 +776,13 @@ function createToolMesh(type, x, z) {
   } else if (type === 'eject') {
     // Brown-green glass beer bottle with neck, shoulder, label and metal cap.
     const bottleGlass = new THREE.MeshStandardMaterial({ color: 0x31543a, metalness: .12, roughness: .2 });
-    add(new THREE.CylinderGeometry(.14, .16, .43, 18), bottleGlass, [0, .24, 0]);
-    add(new THREE.SphereGeometry(.15, 18, 12), bottleGlass, [0, .43, 0], null, [1, .5, 1]);
-    add(new THREE.CylinderGeometry(.065, .09, .2, 16), bottleGlass, [0, .55, 0]);
-    add(new THREE.CylinderGeometry(.071, .071, .035, 16), metal, [0, .67, 0]);
-    add(new THREE.CylinderGeometry(.145, .145, .13, 18), paper, [0, .23, .0]);
+    add(new THREE.CylinderGeometry(.14, .16, .43, 18), bottleGlass, [0, .24, 0], [Math.PI / 2, 0, 0]);
+    add(new THREE.SphereGeometry(.15, 18, 12), bottleGlass, [0, .43, 0], [Math.PI / 2, 0, 0], [1, .5, 1]);
+    add(new THREE.CylinderGeometry(.065, .09, .2, 16), bottleGlass, [0, .55, 0], [Math.PI / 2, 0, 0]);
+    add(new THREE.CylinderGeometry(.071, .071, .035, 16), metal, [0, .67, 0], [Math.PI / 2, 0, 0]);
+    add(new THREE.CylinderGeometry(.145, .145, .13, 18), paper, [0, .23, .0], [Math.PI / 2, 0, 0]);
     add(new THREE.BoxGeometry(.035, .08, .01), red, [0, .23, .151]);
-    add(new THREE.CylinderGeometry(.05, .05, .055, 12), amber, [0, .36, 0]);
+    add(new THREE.CylinderGeometry(.05, .05, .055, 12), amber, [0, .36, 0], [Math.PI / 2, 0, 0]);
   } else if (type === 'boost') {
     // Compact hacksaw: arched bow, broad blade and contrasting grip.
     add(new THREE.BoxGeometry(.83, .045, .075), metal, [0, .07, 0]);
@@ -623,6 +801,13 @@ function createToolMesh(type, x, z) {
     add(new THREE.BoxGeometry(.10, .07, .08), metal, [-.18, .11, -.16]);
     add(new THREE.BoxGeometry(.10, .07, .08), metal, [.18, .11, -.16]);
     add(new THREE.BoxGeometry(.28, .025, .045), metal, [0, .06, -.22]);
+  } else if (type === 'shield') {
+    const gold = new THREE.MeshStandardMaterial({ color: 0xc49b50, metalness: .72, roughness: .32, emissive: 0x51320e, emissiveIntensity: .28 });
+    const shape = new THREE.Shape();
+    shape.moveTo(-.22, .18); shape.lineTo(.22, .18); shape.lineTo(.19, -.08); shape.lineTo(0, -.28); shape.lineTo(-.19, -.08); shape.closePath();
+    const emblem = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: .055, bevelEnabled: true, bevelSegments: 2, steps: 1, bevelSize: .025, bevelThickness: .025 }), gold);
+    emblem.rotation.x = -Math.PI / 2; emblem.position.set(0, .07, 0); group.add(emblem);
+    add(new THREE.SphereGeometry(.075, 12, 10), metal, [0, .13, -.03]);
   }
 
   const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(.36, 24), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .22, depthWrite: false }));
@@ -653,7 +838,8 @@ function removeToolMeshes() {
 function showToolsOnTable() {
   removeToolMeshes();
   const positions = [
-    [-2.8, 1.2], [-2.15, .12], [-2.75, -.92], [2.8, 1.2], [2.15, .12], [2.75, -.92], [-1.8, -1.28], [1.8, -1.28]
+    [-3.05, -1.12], [-3.05, -.34], [-3.05, .46], [-3.05, 1.18],
+    [3.05, -1.12], [3.05, -.34], [3.05, .46], [3.05, 1.18]
   ];
   playerTools.forEach((type, index) => {
     const [x, z] = positions[index] || [((index % 2) ? 2.8 : -2.8), .7];
@@ -662,7 +848,7 @@ function showToolsOnTable() {
 }
 
 function buildChargeRow() {
-  chargeRow.innerHTML = '';
+  chargeRow.innerHTML = '<span class="charge-caption">РАСКЛАД</span>';
   for (const isHot of charges) {
     const chip = document.createElement('span');
     chip.className = `charge-chip ${isHot ? 'hot' : 'cold'}`;
@@ -691,7 +877,7 @@ function createChargeTokens() {
   const spacing = .34;
   charges.forEach((isHot, index) => {
     const token = new THREE.Group();
-    token.position.set((index - (charges.length - 1) / 2) * spacing, 1.075, 1.22);
+    token.position.set((index - (charges.length - 1) / 2) * spacing, 1.015, -1.58);
     const color = isHot ? 0xf0524f : 0x62cce3;
     const material = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.25, metalness: .48, roughness: .26 });
     const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x26302e, metalness: .85, roughness: .35 });
@@ -735,6 +921,103 @@ function spawnEjectedCore() {
   ejectedCores.push(core);
 }
 
+function getContract(type = selectedContract) {
+  return CONTRACTS[type] || CONTRACTS.standard;
+}
+
+function renderContractInfo() {
+  if (!contractTypeSelect) return;
+  const contract = getContract(contractTypeSelect.value);
+  if (contractInfoEl) {
+    const objective = contractGoalSelect?.value === 'tools'
+      ? 'Доп. цель: использовать не меньше трёх предметов.'
+      : contractGoalSelect?.value === 'perfect'
+        ? 'Доп. цель: завершить последнюю стадию без потери энергии.'
+        : 'Основная цель: пройти все стадии.';
+    contractInfoEl.textContent = `${contract.name}: ${contract.stages} стад. · ${contract.description} ${objective} Награда — печати прогресса, без ставок.`;
+  }
+  renderAchievements();
+}
+
+function persistAchievements() {
+  try { localStorage.setItem('lastChargeAchievements', JSON.stringify(achievementData)); } catch (_) { /* Storage is optional. */ }
+}
+
+function renderAchievements() {
+  if (!achievementStripEl) return;
+  achievementStripEl.innerHTML = '';
+  for (const [key, title] of Object.entries(ACHIEVEMENTS)) {
+    const chip = document.createElement('span');
+    const unlocked = achievementData.unlocked.includes(key);
+    chip.className = `achievement-chip${unlocked ? '' : ' locked'}`;
+    chip.textContent = `${unlocked ? '✓' : '·'} ${title}`;
+    achievementStripEl.append(chip);
+  }
+  const stamps = document.createElement('span');
+  stamps.className = 'achievement-chip';
+  stamps.textContent = `ПЕЧАТИ: ${achievementData.stamps || 0}`;
+  achievementStripEl.append(stamps);
+}
+
+function unlockAchievement(key) {
+  if (!ACHIEVEMENTS[key] || achievementData.unlocked.includes(key)) return;
+  achievementData.unlocked.push(key);
+  persistAchievements();
+  renderAchievements();
+  if (achievementToastEl) {
+    achievementToastEl.textContent = `ДОСТИЖЕНИЕ ОТКРЫТО · ${ACHIEVEMENTS[key]}`;
+    achievementToastEl.classList.add('visible');
+    window.setTimeout(() => achievementToastEl.classList.remove('visible'), 2600);
+  }
+}
+
+function awardContractCompletion() {
+  if (!achievementData.unlocked.includes('first')) unlockAchievement('first');
+  achievementData.stamps = (achievementData.stamps || 0) + 1;
+  persistAchievements();
+  if (toolsUsedThisRun >= 3) unlockAchievement('tools');
+  if (selectedContract === 'endurance') unlockAchievement('endurance');
+  if (selectedGoal === 'perfect' && playerHp >= playerMaxHp) unlockAchievement('perfect');
+  renderAchievements();
+}
+
+function triggerRandomEvent(eventType) {
+  currentRandomEvent = eventType || null;
+  if (!eventType || !eventOverlayEl || !eventTitleEl) return;
+  const labels = {
+    blackout: 'КРАТКОЕ ОТКЛЮЧЕНИЕ СВЕТА',
+    static: 'РАДИОПОМЕХИ В СИСТЕМЕ',
+    supply: 'АВАРИЙНАЯ ПОСТАВКА'
+  };
+  eventTitleEl.textContent = labels[eventType] || 'СЛУЧАЙНОЕ СОБЫТИЕ';
+  eventOverlayEl.classList.add('visible');
+  if (eventType === 'blackout') {
+    showFlash();
+    blackoutUntil = performance.now() + 720;
+    hitShakeUntil = performance.now() + 260;
+    hitShakePower = .018;
+  } else if (eventType === 'static') {
+    flashEl.style.background = '#97dce6';
+    showFlash();
+    window.setTimeout(() => { flashEl.style.background = ''; }, 500);
+  }
+  window.setTimeout(() => eventOverlayEl.classList.remove('visible'), 1700);
+  addLog(labels[eventType] || 'Случайное событие.');
+}
+
+function registerToolUse() {
+  toolsUsedThisRun += 1;
+  if (toolsUsedThisRun >= 3) unlockAchievement('tools');
+}
+
+function showChatToast(name, message) {
+  if (!chatToastEl) return;
+  chatToastEl.textContent = `${name}: ${message}`;
+  chatToastEl.classList.add('visible');
+  clearTimeout(chatToastTimer);
+  chatToastTimer = setTimeout(() => chatToastEl.classList.remove('visible'), 2600);
+}
+
 function createMagazine() {
   const count = 2 + Math.floor(Math.random() * 7);
   const hotCount = 1 + Math.floor(Math.random() * (count - 1));
@@ -746,6 +1029,11 @@ function createMagazine() {
   const available = ['lens', 'med', 'eject', 'boost', 'lock'];
   playerTools = Array.from({ length: toolsCount }, () => pick(available));
   dealerTools = Array.from({ length: 2 + Math.floor(Math.random() * 3) }, () => pick(available));
+  if (Math.random() < .12) playerTools.push('shield');
+  if (Math.random() < .08) dealerTools.push('shield');
+  currentRandomEvent = Math.random() < .28 ? pick(['blackout', 'static', 'supply']) : null;
+  if (currentRandomEvent === 'supply' && playerTools.length < 8) playerTools.push('lens');
+  triggerRandomEvent(currentRandomEvent);
   showToolsOnTable();
   addLog(`Новая ячейка: ${count} заряд(ов). Расклад показан на 3 секунды.`);
   setPhase('ЗАПОМНИ РАСКЛАД', `${count} заряд(ов) · через 3 секунды порядок будет скрыт.`);
@@ -782,15 +1070,24 @@ function renderTurnStart() {
 async function startGame(name = participantName) {
   if (started) return;
   participantName = name || 'Оператор';
+  const contract = getContract(selectedContract);
+  contractStages = contract.stages;
+  contractHp = contract.hp.slice();
+  selectedGoal = contractGoalSelect?.value || 'survive';
+  toolsUsedThisRun = 0;
+  playerShield = false;
+  dealerShield = false;
   onlineMode = false;
   onlineRoster = [];
   currentTurnSeat = -1;
-  if (dealerGroup) dealerGroup.visible = true;
+  clearOnlineSeatMarkers();
+  if (dealerGroup) dealerGroup.visible = false;
+  if (dealerMarker) dealerMarker.visible = true;
   started = true;
   gameOver = false;
   round = 1;
-  playerMaxHp = ROUND_HP[0];
-  dealerMaxHp = ROUND_HP[0];
+  playerMaxHp = contractHp[0];
+  dealerMaxHp = contractHp[0];
   playerHp = playerMaxHp;
   dealerHp = dealerMaxHp;
   turn = 'player';
@@ -800,29 +1097,31 @@ async function startGame(name = participantName) {
   playerSkip = false;
   updateHud();
   startModal.classList.add('hidden');
-  addLog(`${participantName} подписал контракт. Дилер ждёт первого решения.`);
+  addLog(`${participantName} подписал контракт «${contract.name}». Дилер ждёт первого решения.`);
   await createMagazine();
   renderTurnStart();
 }
 
 async function startNextRound() {
-  if (round >= 3) {
-    finishGame(playerHp > 0, playerHp > 0 ? 'Ты прошёл все три стадии. Дилер отключён.' : 'Дилер оказался терпеливее. Сеанс завершён.');
+  if (round >= contractStages) {
+    finishGame(playerHp > 0, playerHp > 0 ? `Ты прошёл все ${contractStages} стадий контракта. Дилер отключён.` : 'Дилер оказался терпеливее. Сеанс завершён.');
     return;
   }
   round += 1;
-  playerMaxHp = ROUND_HP[round - 1];
-  dealerMaxHp = ROUND_HP[round - 1];
+  playerMaxHp = contractHp[Math.min(round - 1, contractHp.length - 1)];
+  dealerMaxHp = playerMaxHp;
   playerHp = playerMaxHp;
   dealerHp = dealerMaxHp;
   playerBoost = false;
   dealerBoost = false;
   dealerSkip = false;
   playerSkip = false;
+  playerShield = false;
+  dealerShield = false;
   turn = 'player';
   updateHud();
   addLog(`Стадия ${round}: лимит энергии повышен до ${playerMaxHp}.`);
-  setPhase(`СТАДИЯ ${round}`, 'Новый раунд. Дилер снова напротив.');
+  setPhase(`СТАДИЯ ${round}`, 'Новый этап контракта. Дилер снова ждёт.');
   await sleep(1300);
   await createMagazine();
   renderTurnStart();
@@ -830,14 +1129,15 @@ async function startNextRound() {
 
 function finishGame(won, message) {
   gameOver = true;
+  if (won) awardContractCompletion();
   busy = false;
   hideChargeRow();
   endModal.classList.remove('hidden');
   document.querySelector('#endEyebrow').textContent = won ? 'СЕАНС ЗАВЕРШЁН · ДОСТУП РАЗРЕШЁН' : 'СЕАНС ЗАВЕРШЁН · ДОСТУП ЗАКРЫТ';
-  document.querySelector('#endTitle').textContent = won ? 'ТЫ ВЫИГРАЛ' : 'ДИЛЕР ПОБЕДИЛ';
+  document.querySelector('#endTitle').textContent = won ? 'КОНТРАКТ ВЫПОЛНЕН' : 'ДИЛЕР ПОБЕДИЛ';
   document.querySelector('#endText').textContent = message;
-  setPhase(won ? 'ДИЛЕР ОТКЛЮЧЁН' : 'СЕАНС ПРЕРВАН', 'Можно начать новую игру.');
-  addLog(won ? 'Оператор прошёл все стадии.' : 'Энергия оператора исчерпана.');
+  setPhase(won ? 'ДИЛЕР ОТКЛЮЧЁН' : 'СЕАНС ПРЕРВАН', 'Можно начать новый контракт.');
+  addLog(won ? `Оператор прошёл контракт. Печати: ${achievementData.stamps || 0}.` : 'Энергия оператора исчерпана.');
   clearActionButtons();
 }
 
@@ -896,13 +1196,14 @@ async function playerFire(target) {
     showFlash();
     const damage = playerBoost ? 2 : 1;
     playerBoost = false;
+    hitShakeUntil = performance.now() + 280; hitShakePower = .025;
     if (target === 'dealer') {
-      dealerHp = Math.max(0, dealerHp - damage);
-      addLog(`Красный заряд: Дилер теряет ${damage} энергии.`);
+      if (dealerShield) { dealerShield = false; addLog('Изолятор Дилера поглотил красный импульс.'); }
+      else { dealerHp = Math.max(0, dealerHp - damage); addLog(`Красный заряд: Дилер теряет ${damage} энергии.`); }
       dealerMood = 1;
     } else {
-      playerHp = Math.max(0, playerHp - damage);
-      addLog(`Красный заряд: ты теряешь ${damage} энергии.`);
+      if (playerShield) { playerShield = false; addLog('Твой изолятор поглотил красный импульс.'); }
+      else { playerHp = Math.max(0, playerHp - damage); addLog(`Красный заряд: ты теряешь ${damage} энергии.`); }
     }
   } else {
     playPulse(false);
@@ -950,17 +1251,18 @@ async function animateEmitter(target) {
   if (onlineMode && Number.isInteger(target)) {
     const living = onlineRoster.filter(player => !player.eliminated && player.hp > 0).sort((a, b) => a.seat - b.seat);
     const index = Math.max(0, living.findIndex(player => player.seat === target));
-    emitterTargetY = (index - (living.length - 1) / 2) * .32;
-    emitterTargetX = -.08;
+    const offset = clamp((index - (living.length - 1) / 2) * .028, -.12, .12);
+    emitterTargetY = emitterBaseY + offset;
+    emitterTargetX = 0;
   } else {
-    emitterTargetY = target === 'dealer' ? 0 : Math.PI;
-    emitterTargetX = target === 'dealer' ? -.12 : .12;
+    emitterTargetY = emitterBaseY + (target === 'dealer' ? -.11 : .11);
+    emitterTargetX = 0;
   }
   await sleep(570);
 }
 
 async function emitterRecenter() {
-  emitterTargetY = 0;
+  emitterTargetY = emitterBaseY;
   emitterTargetX = 0;
   await sleep(430);
 }
@@ -1002,12 +1304,13 @@ async function dealerTurn() {
     showFlash();
     const damage = dealerBoost ? 2 : 1;
     dealerBoost = false;
+    hitShakeUntil = performance.now() + 260; hitShakePower = .022;
     if (target === 'player') {
-      playerHp = Math.max(0, playerHp - damage);
-      addLog(`Дилер отправил красный импульс: −${damage} энергии тебе.`);
+      if (playerShield) { playerShield = false; addLog('Твой изолятор поглотил импульс Дилера.'); }
+      else { playerHp = Math.max(0, playerHp - damage); addLog(`Дилер отправил красный импульс: −${damage} энергии тебе.`); }
     } else {
-      dealerHp = Math.max(0, dealerHp - damage);
-      addLog(`Дилер направил красный импульс на себя: −${damage} энергии.`);
+      if (dealerShield) { dealerShield = false; addLog('Изолятор Дилера поглотил его собственный импульс.'); }
+      else { dealerHp = Math.max(0, dealerHp - damage); addLog(`Дилер направил красный импульс на себя: −${damage} энергии.`); }
     }
   } else {
     playPulse(false);
@@ -1046,7 +1349,8 @@ async function dealerUseToolIfUseful() {
   const probability = counts.total ? counts.hot / counts.total : 0;
   let toolIndex = -1;
 
-  if (dealerHp < dealerMaxHp && dealerTools.includes('med')) toolIndex = dealerTools.indexOf('med');
+  if (dealerHp <= 1 && dealerTools.includes('shield') && !dealerShield) toolIndex = dealerTools.indexOf('shield');
+  else if (dealerHp < dealerMaxHp && dealerTools.includes('med')) toolIndex = dealerTools.indexOf('med');
   else if (playerHp <= 2 && current && dealerTools.includes('boost') && !dealerBoost) toolIndex = dealerTools.indexOf('boost');
   else if (playerHp <= 2 && dealerTools.includes('lock') && !playerSkip) toolIndex = dealerTools.indexOf('lock');
   else if (current && probability > .5 && dealerHp <= 2 && dealerTools.includes('eject')) toolIndex = dealerTools.indexOf('eject');
@@ -1055,7 +1359,10 @@ async function dealerUseToolIfUseful() {
   if (toolIndex < 0) return;
   const [tool] = dealerTools.splice(toolIndex, 1);
   await sleep(1200);
-  if (tool === 'med') {
+  if (tool === 'shield') {
+    dealerShield = true;
+    addLog('Дилер активировал редкий изолятор.');
+  } else if (tool === 'med') {
     dealerHp = Math.min(dealerMaxHp, dealerHp + 1);
     updateHud();
     addLog('Дилер достал сигареты и восстановил 1 энергию.');
@@ -1091,17 +1398,23 @@ function usePlayerTool(type) {
         busy = false;
         addLog(result.error || 'Не удалось использовать предмет.');
         if (turn === 'player') setControlsForTurn();
-      }
+      } else { registerToolUse(); }
     });
     return;
   }
 
   const index = playerTools.indexOf(type);
   if (index < 0) return;
+  registerToolUse();
   playerTools.splice(index, 1);
   showToolsOnTable();
   const current = getCurrentCharge();
-  if (type === 'lens') {
+  if (type === 'shield') {
+    playerShield = true;
+    addLog('Редкий изолятор активирован: следующий импульс урона будет поглощён.');
+    setPhase('ИЗОЛЯТОР АКТИВЕН', 'Следующий урон не снимет энергию.');
+    playToolSound();
+  } else if (type === 'lens') {
     if (current === null) {
       addLog('Лупа: очередь зарядов пуста.');
       setPhase('ЛУПА', 'В очереди нет зарядов.');
@@ -1205,10 +1518,21 @@ function onPointerDown(event) {
   }
 }
 
+function updateCameraFrustum() {
+  if (!camera || !camera.isOrthographicCamera) return;
+  const aspect = Math.max(.25, window.innerWidth / Math.max(1, window.innerHeight));
+  const halfW = Math.max(4.0, 2.12 * aspect);
+  const halfH = halfW / aspect;
+  camera.left = -halfW; camera.right = halfW; camera.top = halfH; camera.bottom = -halfH;
+  camera.position.set(0, 11.5, 0);
+  camera.up.set(0, 0, -1);
+  camera.lookAt(0, .88, 0);
+  camera.updateProjectionMatrix();
+}
+
 function onResize() {
   if (!camera || !renderer) return;
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
+  updateCameraFrustum();
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
 }
@@ -1216,12 +1540,34 @@ function onResize() {
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+  const shakeActive = performance.now() < hitShakeUntil;
+  if (camera) {
+    const amount = shakeActive ? hitShakePower : 0;
+    camera.position.x = Math.sin(t * 48) * amount;
+    camera.position.z = Math.cos(t * 41) * amount;
+  }
   if (dealerGroup) {
     dealerGroup.position.y = .98 + Math.sin(t * 1.1) * .035;
     dealerGroup.rotation.y = Math.sin(t * .55) * .025 + (dealerMood ? .025 : 0);
     dealerGroup.rotation.z = Math.sin(t * .8) * .009;
   }
+  if (dealerMarker?.visible) {
+    dealerMarker.rotation.y = Math.sin(t * .7) * .05 + (dealerMood ? .08 : 0);
+    dealerMarker.position.y = 1.005 + Math.sin(t * 1.6) * .008;
+    dealerMarker.scale.setScalar(1 + dealerMood * .035);
+    dealerMood = Math.max(0, dealerMood - .012);
+  }
+  onlineSeatMarkers.forEach(marker => {
+    const pulse = marker.userData.isTurn ? 1 + Math.sin(t * 5.2) * .045 : 1;
+    marker.scale.setScalar(pulse);
+  });
   if (lampGroup) lampGroup.rotation.z = Math.sin(t * .62) * .012;
+  const lights = scene.userData.flickerLights || [];
+  const blackout = nowWithin(blackoutUntil);
+  if (scene.userData.keyLight) scene.userData.keyLight.intensity = blackout ? 5 : 185 + Math.sin(t * 1.8) * 3 + (Math.random() < .0015 ? -45 : 0);
+  if (scene.userData.ambientLight) scene.userData.ambientLight.intensity = blackout ? .24 : 1.45;
+  if (scene.userData.fillLight) scene.userData.fillLight.intensity = blackout ? 1.2 : 28;
+  lights.forEach((light, index) => { light.intensity = blackout ? .35 : (index === 0 ? 34 : 10) + Math.sin(t * (index ? 2.1 : 1.4)) * 1.6; });
   if (emitterPivot) {
     const currentY = emitterPivot.rotation.y;
     let delta = emitterTargetY - currentY;
@@ -1254,7 +1600,7 @@ function animate() {
         return false;
       }
     } else {
-      mesh.position.y = 1.075 + Math.sin(t * 2.2 + mesh.userData.floatOffset) * .018;
+      mesh.position.y = 1.015 + Math.sin(t * 2.2 + mesh.userData.floatOffset) * .014;
     }
     return true;
   });
@@ -1448,6 +1794,7 @@ function clearOnlineRoomUi() {
   onlineMode = false;
   onlinePhase = '';
   lastOnlineEventId = 0;
+  lastEventMagazineId = 0;
   saveRoomSession(null);
   roomLobbyEl?.classList.remove('visible');
   if (roomCodeTextEl) roomCodeTextEl.textContent = '------';
@@ -1459,8 +1806,10 @@ function clearOnlineRoomUi() {
   opponentLabel.textContent = 'ДИЛЕР';
   onlineRoster = [];
   currentTurnSeat = -1;
+  clearOnlineSeatMarkers();
+  quickChatEl?.classList.remove('visible');
   hud?.classList.remove('online');
-  if (dealerGroup) dealerGroup.visible = true;
+  if (dealerGroup) dealerGroup.visible = false;
 }
 
 async function createOnlineRoom() {
@@ -1468,21 +1817,24 @@ async function createOnlineRoom() {
   if (!name) return;
   participantName = name;
   setRoomStatus('Подключаемся к серверу...');
-  const result = await requestSocket('room:create', { name });
+  selectedContract = contractTypeSelect?.value || selectedContract;
+  const result = await requestSocket('room:create', { name, contractType: selectedContract });
   if (!result.ok) {
     setRoomStatus(result.error || 'Не удалось создать комнату.', true);
     return;
   }
   onlineRoomCode = result.code;
   onlineSeat = result.seat;
+  onlineContractType = selectedContract;
   onlineIsHost = true;
   onlineMode = true;
   if (dealerGroup) dealerGroup.visible = false;
+  if (dealerMarker) dealerMarker.visible = false;
   hud?.classList.add('online');
   saveRoomSession({ code: result.code, token: result.token });
   roomSocketReady = true;
   showRoomLobby();
-  setRoomStatus('Стол создан. Отправь код участникам и дождись их подключения.');
+  setRoomStatus('Стол создан. Отправь код участникам. Каждый должен подтвердить готовность.');
 }
 
 async function joinOnlineRoom() {
@@ -1507,11 +1859,12 @@ async function joinOnlineRoom() {
   onlineIsHost = false;
   onlineMode = true;
   if (dealerGroup) dealerGroup.visible = false;
+  if (dealerMarker) dealerMarker.visible = false;
   hud?.classList.add('online');
   saveRoomSession({ code: result.code, token: result.token });
   roomSocketReady = true;
   showRoomLobby();
-  setRoomStatus('Подключение успешно. Ожидаем старта от создателя стола.');
+  setRoomStatus('Подключение успешно. Выбери модификатор правил и подтверди готовность.');
 }
 
 async function leaveOnlineRoom() {
@@ -1524,30 +1877,45 @@ function renderRoomUpdate(data) {
   if (!data) return;
   onlineRoomCode = data.code;
   onlineIsHost = Boolean(data.isHost);
+  onlineContractType = data.contractType || 'standard';
+  if (contractTypeSelect && !started) contractTypeSelect.value = onlineContractType;
   roomCodeTextEl.textContent = data.code;
   if (netBadge) { netBadge.textContent = `ONLINE · ${data.code}`; netBadge.classList.add('visible'); }
   roomMembersEl.innerHTML = '';
   data.players.forEach((player, index) => {
     const row = document.createElement('span');
-    const state = player.connected ? 'подключён' : 'переподключается...';
+    const state = player.connected ? (player.ready ? 'ГОТОВ' : 'НЕ ГОТОВ') : 'переподключается...';
     row.textContent = `${index + 1}. ${player.name}${player.host ? ' · СОЗДАТЕЛЬ' : ''} · ${state}`;
     roomMembersEl.append(row);
+  });
+  const me = data.players.find(player => player.seat === onlineSeat);
+  if (readyBtn) readyBtn.textContent = me?.ready ? 'Снять готовность' : 'Я готов';
+  if (readyStatusEl) readyStatusEl.textContent = `Готовы ${data.readyCount || 0} / ${data.players.length}. Голоса: стандарт ${data.voteCounts?.standard || 0}, хаос ${data.voteCounts?.chaos || 0}, тактика ${data.voteCounts?.tactics || 0}.`;
+  voteRowEl?.querySelectorAll('[data-vote]').forEach(button => {
+    button.classList.toggle('selected', button.dataset.vote === data.viewerVote);
   });
   hostStartBtn.style.display = data.isHost ? '' : 'none';
   hostStartBtn.disabled = !data.canStart;
   if (data.isHost) {
-    setRoomStatus(data.canStart ? `За столом ${data.players.length} участника. Можно начинать.` : `Ожидаем участников. Подключено: ${data.players.filter(player => player.connected).length}.`);
+    setRoomStatus(data.canStart ? `Все ${data.players.length} участника готовы. Можно начинать.` : `Ожидаем готовность: ${data.readyCount || 0} / ${data.players.length}.`);
   } else {
-    setRoomStatus(`Ты за столом. Участников: ${data.players.length}. Ждём старта создателя.`);
+    setRoomStatus(`Ты за столом. Участников: ${data.players.length}. Ожидаем, пока все подтвердят готовность.`);
   }
 }
 
 function finishOnlineGame(data) {
   gameOver = true;
+  unlockAchievement('online');
   busy = false;
   clearActionButtons();
   hideChargeRow();
+  quickChatEl?.classList.remove('visible');
   const won = data.winner === onlineSeat;
+  if (won) {
+    if (!achievementData.unlocked.includes('first')) unlockAchievement('first');
+    achievementData.stamps = (achievementData.stamps || 0) + 1;
+    persistAchievements(); renderAchievements();
+  }
   endModal.classList.remove('hidden');
   document.querySelector('#endEyebrow').textContent = 'ОНЛАЙН-МАТЧ ЗАВЕРШЁН';
   document.querySelector('#endTitle').textContent = won ? 'ТЫ ВЫИГРАЛ' : 'ТЫ ПРОИГРАЛ';
@@ -1561,7 +1929,10 @@ function applyOnlineGameState(data) {
   if (!data) return;
   onlineMode = true;
   if (dealerGroup) dealerGroup.visible = false;
+  if (dealerMarker) dealerMarker.visible = false;
   onlinePhase = data.phase;
+  if (data.contract?.type) onlineContractType = data.contract.type;
+  contractStages = data.contract?.stages || 3;
   onlineSeat = data.playerIndex;
   onlineRoster = data.players || [];
   currentTurnSeat = data.turn;
@@ -1577,6 +1948,7 @@ function applyOnlineGameState(data) {
   dealerTools = [];
   playerBoost = data.self.boost;
   currentKnown = data.knownCurrent;
+  playerShield = Boolean(data.self.shield);
   updateHud();
   startModal.classList.add('hidden');
   netBadge.textContent = `ONLINE · ${onlineRoomCode || 'ROOM'}`;
@@ -1587,6 +1959,11 @@ function applyOnlineGameState(data) {
     if (data.lastPulse === 'hot') { playPulse(true); showFlash(); }
     else if (data.lastPulse === 'cold') playPulse(false);
   }
+  if (data.phase === 'reveal' && data.magazineId > lastEventMagazineId) {
+    lastEventMagazineId = data.magazineId;
+    if (data.event) triggerRandomEvent(data.event);
+  }
+  quickChatEl?.classList.toggle('visible', data.phase === 'playing' && !gameOver);
   if (data.phase === 'reveal') {
     charges = data.visibleCharges.slice();
     chargeIndex = 0;
@@ -1632,11 +2009,14 @@ startBtn.addEventListener('click', async () => {
   onlineMode = false;
   onlineRoster = [];
   currentTurnSeat = -1;
+  quickChatEl?.classList.remove('visible');
   hud?.classList.remove('online');
-  if (dealerGroup) dealerGroup.visible = true;
+  if (dealerGroup) dealerGroup.visible = false;
   opponentLabel.textContent = 'ДИЛЕР';
   const name = getParticipantName();
   if (!name) return;
+  selectedContract = contractTypeSelect?.value || 'standard';
+  selectedGoal = contractGoalSelect?.value || 'survive';
   startGame(name);
 });
 document.querySelector('#createRoomBtn').addEventListener('click', createOnlineRoom);
@@ -1657,6 +2037,33 @@ hostStartBtn.addEventListener('click', async () => {
   }
 });
 document.querySelector('#leaveRoomBtn').addEventListener('click', leaveOnlineRoom);
+readyBtn?.addEventListener('click', async () => {
+  const lobbyReady = readyBtn.textContent === 'Снять готовность';
+  const result = await requestSocket('room:ready', { ready: !lobbyReady });
+  if (!result.ok) setRoomStatus(result.error || 'Не удалось изменить готовность.', true);
+});
+contractTypeSelect?.addEventListener('change', async () => {
+  renderContractInfo();
+  if (onlineRoomCode && onlineIsHost) {
+    const result = await requestSocket('room:contract', { type: contractTypeSelect.value });
+    if (!result.ok) setRoomStatus(result.error || 'Не удалось изменить контракт.', true);
+  }
+});
+contractGoalSelect?.addEventListener('change', renderContractInfo);
+voteRowEl?.querySelectorAll('[data-vote]').forEach(button => {
+  button.addEventListener('click', async () => {
+    if (!onlineRoomCode) return;
+    const result = await requestSocket('room:vote', { type: button.dataset.vote });
+    if (!result.ok) setRoomStatus(result.error || 'Голос не принят.', true);
+  });
+});
+quickChatEl?.querySelectorAll('[data-chat]').forEach(button => {
+  button.addEventListener('click', async () => {
+    if (!onlineMode) return;
+    const result = await requestSocket('room:chat', { message: button.dataset.chat });
+    if (!result.ok) showChatToast('СИСТЕМА', result.error || 'Сообщение не отправлено.');
+  });
+});
 document.querySelector('#howBtn').addEventListener('click', () => {
   const rules = document.querySelector('#rulesText');
   rules.style.display = rules.style.display === 'none' ? 'block' : 'none';
@@ -1707,6 +2114,7 @@ if (socket) {
     setRoomStatus('Сервер недоступен. Проверь URL Railway и статус деплоя.', true);
   });
   socket.on('room:update', renderRoomUpdate);
+  socket.on('room:chat-message', data => showChatToast(data?.name || 'Участник', data?.message || '')); 
   socket.on('game:update', applyOnlineGameState);
   socket.on('room:closed', data => {
     endModal.classList.add('hidden');
@@ -1730,4 +2138,5 @@ if (socket) {
 initThree();
 clearActionButtons();
 updateHud();
-setPhase('СТОЛ ГОТОВ', 'Начни одиночную игру или создай онлайн-комнату.');
+setPhase('ВИД СВЕРХУ', 'В кадре только стол. Начни одиночный контракт или собери онлайн-стол.');
+renderContractInfo();

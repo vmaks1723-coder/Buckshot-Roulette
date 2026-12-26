@@ -1,52 +1,64 @@
-# LAST CHARGE — 3D
+# LAST CHARGE 3D — v1.3
 
-A procedural 3D tabletop arcade game built with Three.js, Express and Socket.IO. The models are original geometry made for this project; original Buckshot Roulette game files, models and textures are not included. The tabletop long-gun-shaped prop is decorative and non-functional.
+Атмосферная 3D-игра за одним столом на Three.js, Express и Socket.IO. Камера заблокирована строго сверху: в 3D-кадре показывается только стол. Все предметы и декоративный реквизит созданы процедурно для этого проекта; файлы, модели и текстуры оригинальной Buckshot Roulette не извлекаются и не включены. Длинный настольный реквизит — стилизованный, нефункциональный игровой объект.
 
-## Run locally
+## Локальный запуск
 
-Requirements: Node.js 18 or newer.
+Нужен Node.js 18 или новее.
 
 ```bash
 npm install
 npm start
 ```
 
-Open <http://localhost:3000>.
+Открой `http://localhost:3000`.
 
-## Game modes
+## Режимы игры
 
-### Solo
+### Одиночная игра
 
-Enter a participant name in the contract screen and start a three-stage match against the Dealer AI.
+Введи имя, выбери контракт и играй против Дилера. Дилер представлен настольным жетоном, чтобы сохранялся вид строго сверху и в кадре оставался только стол. ИИ рассчитывает вероятность следующего заряда и использует доступные игровые предметы.
 
-### Online table
+### Онлайн-стол
 
-1. Every participant enters a name on the contract screen.
-2. One player creates a room and shares the six-character code.
-3. Other players enter the same code. There is no fixed two-player seat limit; the lobby accepts additional participants.
-4. When at least two people are connected, the room host starts the match.
-5. Multiplayer uses one shared table and has no Dealer. Players take turns, choose another participant or themselves, and the server validates every action.
+1. Каждый участник вводит имя в контракте.
+2. Один участник создаёт комнату и отправляет шестизначный код.
+3. Остальные входят по коду. У комнаты нет жёсткого лимита в два места; фактическое число игроков ограничивается производительностью сервера и браузеров.
+4. Каждый участник подтверждает готовность, затем создатель начинает матч.
+5. Дилера в онлайн-режиме нет: участники по очереди выбирают цель за общим столом. Все ходы проверяются и синхронизируются сервером.
+6. В лобби можно голосовать за стандартные правила, хаос или тактику. В матче доступны быстрые сообщения, наблюдение за ходом других игроков и повторное подключение.
 
-The server stores room state in memory. A disconnected player has 60 seconds to reconnect. Run one Railway replica for this version; horizontal scaling requires shared room storage and a Socket.IO adapter. A server restart clears active rooms.
+Состояние комнат хранится в оперативной памяти сервера. При обрыве связи игрок может вернуться в течение 60 секунд. Для этой версии на Railway используй одну реплику: горизонтальное масштабирование требует общего хранилища комнат и Socket.IO adapter. Перезапуск сервера очищает активные комнаты.
 
-## Deploy to Railway
+## Контракты и прогресс
 
-1. Push the project folder to a GitHub repository.
-2. Create a Railway project and deploy that repository as a Node.js service.
-3. Railway uses the `start` script (`npm start`) and the service's `PORT` environment variable automatically.
-4. The app binds to `0.0.0.0` and exposes `/health` for health checks.
-5. No database or extra environment variables are required.
+- **Короткий:** одна стадия.
+- **Стандарт:** три стадии.
+- **Испытание:** пять стадий.
+- Случайные события: краткое отключение освещения, помехи и поставка предмета.
+- Редкий игровой предмет: изолятор, поглощающий один импульс урона.
+- Достижения и печати прогресса сохраняются в `localStorage` браузера.
+- Система прогресса не использует ставки, покупку или проигрыш игровых фишек.
 
-Three.js is loaded in the browser from jsDelivr CDN. Socket.IO's browser client is served by Express from `/socket.io/socket.io.js`.
+## Управление
 
-## Controls
+- Нажми на настольный реквизит, чтобы открыть выбор цели.
+- Нажми на предмет, чтобы использовать его: лупа, сигареты, пиво, ножовка, наручники или изолятор.
+- Кнопки в нижней части экрана позволяют отменить выбор, осмотреть стол и включить звук.
+- Верхняя полоса участников показывает имена, состояние и энергию; маленькие маркеры с инициалами расположены по краям стола.
+- Во время показа очереди заряды выстроены на отдельной площадке у верхнего края стола и дополнительно дублируются в верхней части интерфейса, не перекрывая настольный реквизит.
 
-- Click the tabletop prop to choose a target.
-- Click a 3D item to use it: magnifying glass, cigarettes, beer, hacksaw or handcuffs.
-- Use the buttons to switch targets or inspect the charge queue.
-- Toggle sound in the bottom controls.
+## Railway
 
-## Project structure
+1. Отправь папку проекта в GitHub.
+2. Создай Railway project и подключи репозиторий как Node.js service.
+3. Команда запуска — `npm start`; сервер слушает `0.0.0.0` и `process.env.PORT || 3000`.
+4. Health check: `/health`.
+5. Дополнительные переменные окружения и база данных не нужны.
+
+Three.js загружается в браузере через jsDelivr CDN. Клиент Socket.IO раздаётся самим Express по `/socket.io/socket.io.js`.
+
+## Структура
 
 ```text
 .
